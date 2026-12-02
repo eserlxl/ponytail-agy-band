@@ -2235,7 +2235,7 @@ test('Chain A regressions: empty brainDirs, non-object JSON recovery, child CSV 
 
 test('manifest versions stay in lockstep and scripts/bump-version.sh handles bumps, dry-run, guards, and --gate', () => {
   const BUMP_SCRIPT = path.join(PLUGIN_ROOT, 'scripts', 'bump-version.sh');
-  const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+  const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
   // 1. Repository manifest lockstep check.
   const repoPkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8'));
@@ -2323,6 +2323,8 @@ test('manifest versions stay in lockstep and scripts/bump-version.sh handles bum
       { args: ['0.1.0'], setup: {} },
       { args: ['0.0.9'], setup: {} },
       { args: ['0.1.0-rc.1'], setup: {} },
+      { args: ['0.2.01'], setup: { pluginVersion: '0.2.0', pkgVersion: '0.2.0' } },
+      { args: ['1.0.0-rc.01'], setup: {} },
       {
         args: ['0.2.0'],
         setup: {
@@ -2341,6 +2343,15 @@ test('manifest versions stay in lockstep and scripts/bump-version.sh handles bum
       assert.equal(after.pluginRaw, before.pluginRaw);
       assert.equal(after.pkgRaw, before.pkgRaw);
       assert.equal(Buffer.compare(after.changelogRaw, before.changelogRaw), 0);
+    }
+
+    const semverFx = makeFixture();
+    for (const version of ['1.0.0-rc.1', '1.0.0+build.01']) {
+      const res = semverFx.run([version]);
+      assert.equal(res.status, 0, res.stderr);
+      const { pluginRaw, pkgRaw } = semverFx.readState();
+      assert.equal(JSON.parse(pluginRaw).version, version);
+      assert.equal(JSON.parse(pkgRaw).version, version);
     }
 
     // Explicit target repairs mismatched plugin.json / package.json versions into lockstep.
