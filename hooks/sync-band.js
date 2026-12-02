@@ -10,6 +10,14 @@ const vm = require('vm');
 const { spawnSync } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 
+const PLUGIN_VERSION = (() => {
+  try {
+    return require(path.join(__dirname, '..', 'package.json')).version ?? '';
+  } catch {
+    return '';
+  }
+})();
+
 const CSV_HEADER =
   'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model';
 
@@ -1445,6 +1453,15 @@ function inspectBandStatus(options = {}) {
   return status;
 }
 
+function isValidImportCache(cache) {
+  return Boolean(
+    cache &&
+    cache.version === 1 &&
+    cache.pluginVersion === PLUGIN_VERSION &&
+    isPlainObject(cache.entries),
+  );
+}
+
 function importAllBrains(options = {}) {
   const ledgerDir = options.ledgerDir || defaultLedgerDir();
   const ponytailDir = options.ponytailDir || defaultPonytailDir();
@@ -1463,7 +1480,7 @@ function importAllBrains(options = {}) {
   const sessionMeta = isPlainObject(rawSessionMeta) ? rawSessionMeta : {};
   const importCachePath = path.join(ledgerDir, '.agy-import-cache.json');
   const rawImportCache = readJsonSafe(importCachePath, null);
-  const hasValidImportCache = Boolean(rawImportCache && rawImportCache.version === 1 && isPlainObject(rawImportCache.entries));
+  const hasValidImportCache = isValidImportCache(rawImportCache);
   const prevCacheEntries = hasValidImportCache ? rawImportCache.entries : {};
   const nextCacheEntries = {};
   let cacheDirty = !fs.existsSync(importCachePath) || !hasValidImportCache;
@@ -1623,10 +1640,7 @@ function importAllBrains(options = {}) {
   const { updated, boardResult } = withLedgerLock(ledgerDir, () => {
     if (cacheDirty) {
       const latestCache = readJsonSafe(importCachePath, null);
-      const baseEntries =
-        latestCache && latestCache.version === 1 && isPlainObject(latestCache.entries)
-          ? { ...latestCache.entries }
-          : {};
+      const baseEntries = isValidImportCache(latestCache) ? { ...latestCache.entries } : {};
       if (!projectFilter) {
         for (const [id, entry] of Object.entries(baseEntries)) {
           if (shouldPruneCacheEntry(id, entry)) {
@@ -1636,7 +1650,7 @@ function importAllBrains(options = {}) {
       }
       writeAtomic(
         importCachePath,
-        JSON.stringify({ version: 1, entries: { ...baseEntries, ...nextCacheEntries } }),
+        JSON.stringify({ version: 1, pluginVersion: PLUGIN_VERSION, entries: { ...baseEntries, ...nextCacheEntries } }),
       );
     }
     if (!projectFilter && !hasExplicitBrainDirs && fs.existsSync(metaCachePath)) {

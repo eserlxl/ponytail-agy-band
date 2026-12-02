@@ -1662,6 +1662,38 @@ test('importAllBrains caches unchanged transcripts across runs, invalidates on c
   assert.equal(parsedForce.cachedSessions, 0);
 });
 
+test('importAllBrains re-parses cache entries written by another plugin version', t => {
+  const tmp = makeTmpDir('pw-agy-import-cache-version-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const ponytailDir = makePonytailFixture(tmp);
+  const options = { brainDirs: [brainDir], ledgerDir, ponytailDir };
+  const id = '66666666-6666-6666-6666-666666666666';
+  const transcriptPath = path.join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
+  writeJsonl(transcriptPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Cache version test' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:05Z', input_tokens: 100, output_tokens: 10, tool_calls: [] },
+  ]);
+
+  const firstImport = importAllBrains(options);
+  assert.equal(firstImport.sessionsFound, 1);
+  assert.equal(firstImport.cachedSessions, 0);
+
+  const cacheFile = path.join(ledgerDir, '.agy-import-cache.json');
+  const cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  assert.equal(cache.pluginVersion, require(path.join(PLUGIN_ROOT, 'package.json')).version);
+  cache.pluginVersion = '0.0.0-old';
+  fs.writeFileSync(cacheFile, JSON.stringify(cache), 'utf8');
+
+  const secondImport = importAllBrains(options);
+  assert.equal(secondImport.sessionsFound, 1);
+  assert.equal(secondImport.cachedSessions, 0);
+
+  const thirdImport = importAllBrains(options);
+  assert.equal(thirdImport.cachedSessions, 1);
+});
+
 test('CLI rejects invalid flags, missing values, --*=*, orphan modifiers, and conflicting modes with exit 2', () => {
   const invalidCases = [
     ['--unknown'],
