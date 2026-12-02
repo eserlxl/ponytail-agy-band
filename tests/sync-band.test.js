@@ -1504,6 +1504,24 @@ test('CLI --help/-h prints usage and --status reports diagnostics without mutati
   assert.equal(emptyDirect.conversationCount, 0);
 });
 
+test('sweepStaleTempFiles keeps ledger CSVs with .tmp. in the project name', t => {
+  const tmp = makeTmpDir('pw-agy-sweep-ledger-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const ledger = path.join(tmp, 'report.tmp.123.csv');
+  const staleTmp = path.join(tmp, 'a.csv.tmp.1.2.3');
+  const csv = `${CSV_HEADER}\n`;
+  fs.writeFileSync(ledger, csv, 'utf8');
+  fs.writeFileSync(staleTmp, 'old', 'utf8');
+  const past = new Date(Date.now() - 60_000);
+  fs.utimesSync(ledger, past, past);
+  fs.utimesSync(staleTmp, past, past);
+
+  assert.equal(sweepStaleTempFiles(tmp), 1);
+  assert.equal(fs.readFileSync(ledger, 'utf8'), csv);
+  assert.equal(fs.existsSync(staleTmp), false);
+});
+
 test('withLedgerLock sweeps stale atomic write temp files and honors PONYTAIL_LOCK_TIMEOUT_MS', t => {
   const tmp = makeTmpDir('pw-agy-sweep-timeout-');
   const prevTimeout = process.env.PONYTAIL_LOCK_TIMEOUT_MS;

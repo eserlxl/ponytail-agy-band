@@ -123,7 +123,7 @@ let atomicSeq = 0;
 const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4));
 const activeLedgerLocks = new Map();
 const LOCK_STALE_MS = 15000;
-const TMP_ORPHAN_RE = /\.tmp\.\d+(?:\.|$)/;
+const TMP_ORPHAN_RE = /\.tmp\.\d+(?:\.\d+\.\d+)?$/;
 
 function defaultLockTimeoutMs() {
   const raw = String(process.env.PONYTAIL_LOCK_TIMEOUT_MS || '').trim();
