@@ -1098,6 +1098,40 @@ test('handleHookPayload keeps valid cached cwd when Stop passes ignored paths an
   assert.equal(cache[convId].cwd, repo);
 });
 
+test('handleHookPayload falls back to a valid cwd after an ignored workspace path', t => {
+  const tmp = makeTmpDir('pw-agy-cwd-fallback-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ponytailDir = makePonytailFixture(tmp);
+  const ledgerDir = path.join(tmp, 'band');
+  const repo = path.join(tmp, 'fallback-repo');
+  const secondRepo = path.join(tmp, 'second-repo');
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(secondRepo, { recursive: true });
+  spawnSync('git', ['init', repo], { stdio: 'ignore' });
+  spawnSync('git', ['init', secondRepo], { stdio: 'ignore' });
+
+  const convId = '22222222-2222-2222-2222-222222222222';
+  handleHookPayload(
+    { hookEventName: 'SessionStart', conversationId: convId, workspacePaths: [os.homedir()], cwd: repo },
+    { ledgerDir, ponytailDir, allowTempWorkspaces: true },
+  );
+  const cache = JSON.parse(fs.readFileSync(path.join(ledgerDir, '.agy-sessions.json'), 'utf8'));
+  assert.equal(cache[convId].cwd, repo);
+
+  const convId2 = '22222222-2222-2222-2222-333333333333';
+  handleHookPayload(
+    {
+      hookEventName: 'SessionStart',
+      conversationId: convId2,
+      workspacePaths: [null, os.homedir(), secondRepo],
+      cwd: repo,
+    },
+    { ledgerDir, ponytailDir, allowTempWorkspaces: true },
+  );
+  const cache2 = JSON.parse(fs.readFileSync(path.join(ledgerDir, '.agy-sessions.json'), 'utf8'));
+  assert.equal(cache2[convId2].cwd, secondRepo);
+});
+
 test('CLI stdin decodes multi-byte UTF-8 sequences split across chunk writes', async t => {
   const tmp = makeTmpDir('pw-agy-stdin-utf8-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

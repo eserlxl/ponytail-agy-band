@@ -1681,13 +1681,14 @@ function handleHookPayload(payload, options = {}) {
   const ponytailDir = options.ponytailDir || defaultPonytailDir();
   const event = String(payload?.hookEventName || '');
   const id = String(payload?.conversationId || '').trim();
-  const cwd = (Array.isArray(payload?.workspacePaths) && payload.workspacePaths[0]) || payload?.cwd || '';
   const modelName = String(payload?.modelName || '').trim();
   const rawLabel = String(payload?.customLabel || payload?.title || '').replace(/\s+/g, ' ').trim();
   const customLabel = rawLabel ? rawLabel.slice(0, 120) : '';
 
   const allowTemp = Boolean(options.allowTempWorkspaces || process.env.PONYTAIL_AGY_ALLOW_TEMP === '1');
-  const validCwd = cwd && !isIgnoredWorkspacePath(cwd, allowTemp) ? cwd : '';
+  const candidates = [...(Array.isArray(payload?.workspacePaths) ? payload.workspacePaths : []), payload?.cwd]
+    .filter(c => typeof c === 'string');
+  const validCwd = candidates.find(c => !isIgnoredWorkspacePath(c, allowTemp)) || '';
 
   const metaCachePath = path.join(ledgerDir, '.agy-sessions.json');
   const sessionMetaForStop = id
