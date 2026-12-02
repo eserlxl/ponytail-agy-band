@@ -1590,6 +1590,37 @@ test('CLI --import supports repeatable --project filters and --json output', t =
   assert.equal(fs.existsSync(path.join(ledgerDir, 'beta.csv')), false);
 });
 
+test('session titles truncate by code point without U+FFFD', t => {
+  const tmp = makeTmpDir('pw-agy-title-code-point-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const transcriptPath = path.join(tmp, 'transcript.jsonl');
+  const promptTitle = 'a'.repeat(59) + '\u{1F600}';
+  const label = 'b'.repeat(119) + '\u{1F600}';
+  writeJsonl(transcriptPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: promptTitle + 'tail' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:05Z' },
+  ]);
+
+  const parseOptions = { defaultLevel: 'full' };
+  assert.equal(parseAgyTranscript(transcriptPath, {}, [], parseOptions).name, promptTitle);
+  assert.equal(parseAgyTranscript(transcriptPath, { customLabel: label + 'x' }, [], parseOptions).name, label);
+
+  const id = '33333333-4444-5555-6666-777777777777';
+  const ledgerDir = path.join(tmp, 'band');
+  const cachePath = path.join(ledgerDir, '.agy-sessions.json');
+  const hookOptions = { ledgerDir, ponytailDir: tmp };
+  const payload = { hookEventName: 'SessionStart', conversationId: id };
+  handleHookPayload({ ...payload, customLabel: label + 'x' }, hookOptions);
+  const cache = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+  assert.equal(cache[id].customLabel, label);
+
+  const legacyLabel = 'c'.repeat(119);
+  cache[id].customLabel = legacyLabel + '\uD83D';
+  fs.writeFileSync(cachePath, JSON.stringify(cache), 'utf8');
+  handleHookPayload(payload, hookOptions);
+  assert.equal(JSON.parse(fs.readFileSync(cachePath, 'utf8'))[id].customLabel, legacyLabel);
+});
+
 test('handleHookPayload persists customLabel/title and PONYTAIL_AGY_BRAIN_DIRS overrides default brain scan', t => {
   const tmp = makeTmpDir('pw-agy-label-env-');
   const prevEnv = process.env.PONYTAIL_AGY_BRAIN_DIRS;

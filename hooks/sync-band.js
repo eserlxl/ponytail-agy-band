@@ -451,6 +451,10 @@ function extractCommandPaths(cmd) {
   return matches.map(m => m.replace(/^[\s"'=]+/, '').replace(/[.,;:]+$/, ''));
 }
 
+function truncateCodePoints(s, n) {
+  return Array.from(s).slice(0, n).join('').replace(/[\uD800-\uDBFF]$/, '');
+}
+
 function extractPromptTitle(content) {
   if (typeof content !== 'string') return '';
   let text = '';
@@ -467,7 +471,7 @@ function extractPromptTitle(content) {
     .split('\n')
     .map(l => l.trim())
     .find(l => l && !l.startsWith('<') && !l.startsWith('/'));
-  return line ? line.slice(0, 60) : '';
+  return line ? truncateCodePoints(line, 60) : '';
 }
 
 function extractRawPromptText(content) {
@@ -754,7 +758,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
   let hasHuman = false;
   let firstHumanName = '';
   const metaCustomLabel =
-    typeof meta.customLabel === 'string' ? meta.customLabel.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+    typeof meta.customLabel === 'string' ? truncateCodePoints(meta.customLabel.replace(/\s+/g, ' ').trim(), 120) : '';
   const validLevels = new Set(['lite', 'full', 'ultra', 'off']);
   let startedMs = NaN;
   let level = validLevels.has(options.defaultLevel) ? options.defaultLevel : defaultPonytailLevel();
@@ -1750,7 +1754,7 @@ function handleHookPayload(payload, options = {}) {
   const id = String(payload?.conversationId || '').trim();
   const modelName = String(payload?.modelName || '').trim();
   const rawLabel = String(payload?.customLabel || payload?.title || '').replace(/\s+/g, ' ').trim();
-  const customLabel = rawLabel ? rawLabel.slice(0, 120) : '';
+  const customLabel = truncateCodePoints(rawLabel, 120);
 
   const allowTemp = Boolean(options.allowTempWorkspaces || process.env.PONYTAIL_AGY_ALLOW_TEMP === '1');
   const candidates = [...(Array.isArray(payload?.workspacePaths) ? payload.workspacePaths : []), payload?.cwd]
@@ -1764,7 +1768,7 @@ function handleHookPayload(payload, options = {}) {
         const cache = isPlainObject(rawCache) ? rawCache : {};
         const prev = isPlainObject(cache[id]) ? cache[id] : {};
         const prevValidCwd = prev.cwd && !isIgnoredWorkspacePath(prev.cwd, allowTemp) ? prev.cwd : '';
-        const savedLabel = customLabel || (typeof prev.customLabel === 'string' ? prev.customLabel : '');
+        const savedLabel = customLabel || (typeof prev.customLabel === 'string' ? truncateCodePoints(prev.customLabel, 120) : '');
         const nextMeta = {
           cwd: validCwd || prevValidCwd,
           modelName: modelName && !['auto', 'none'].includes(modelName.toLowerCase()) ? modelName : prev.modelName || '',
