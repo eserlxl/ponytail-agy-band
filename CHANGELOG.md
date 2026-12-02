@@ -4,9 +4,26 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Record hook errors (`{at, event, message}`) in `.agy-last-error.json` while keeping hooks fail-open, expose them in `--status` and `--status --json` as `lastHookError`, and clear the error file on an unfiltered `--import`.
+
 ### Changed
 - `README.md` trimmed to a landing page with a Quick start, a "What it writes" safety section and a Documentation table; the metrics, configuration and troubleshooting sections moved to `docs/metrics.md`, `docs/configuration.md` and `docs/troubleshooting.md`.
 - The JSON manifest and hardcoded home-path checks moved from the GitHub workflow into `npm test`.
+- Added a regression test in `tests/sync-band.test.js` verifying `scripts/bump-version.sh` rollback of `plugin.json` and `package.json` after a late `CHANGELOG.md` write failure.
+
+### Fixed
+- Abort `upsertCsvRows` on non-`ENOENT` ledger read errors (such as `EIO` or `EACCES`) instead of treating the CSV as empty and overwriting existing Claude Code and `agy` rows.
+- Anchor stale temp-file cleanup (`sweepStaleTempFiles`) to `writeAtomic` temporary filenames so project ledger CSVs whose names contain `.tmp.<digits>` are never deleted.
+- Fall back across `workspacePaths` and `payload.cwd` in `handleHookPayload` to store the first non-ignored hook `cwd` when the first workspace path is ignored (such as home or temp directories).
+- Reject SemVer core and numeric pre-release identifiers with a leading zero (such as `0.2.01` or `1.0.0-rc.01`) in `scripts/bump-version.sh`.
+- Report crashed or cancelled non-zero test runs whose summary reports zero failures as `failed` rather than `"0 failed"`.
+- Store the plugin version in `.agy-import-cache.json` and invalidate cached entries when the plugin version changes so parser and tariff updates apply without `--force`.
+- Refuse to rewrite a ledger CSV whose header differs from `CSV_HEADER`, keeping foreign-header target and sibling ledgers byte-identical instead of re-serializing them under a fixed column layout.
+- Regenerate standalone `board.html` pages instead of reusing their stale template, while still preserving Ponytail-rendered board pages on fallback.
+- Truncate session titles and custom labels by Unicode code point (and drop trailing lone high surrogates from cached labels) so emoji at the cut never become `U+FFFD`.
+- Require both `hooks/band/board.ts` and `hooks/band/logo.ts` in `defaultPonytailDir` and prefer the newest stable cached Ponytail release over pre-releases so board rendering does not fall back unnecessarily.
+- Preserve an existing file's permissions (such as `0600` ledgers and session caches) in `writeAtomic` instead of widening them to the process umask on rename.
 
 ## [0.2.0] - 2026-11-16
 
