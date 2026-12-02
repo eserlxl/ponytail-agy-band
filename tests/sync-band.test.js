@@ -2696,3 +2696,71 @@ test('testsLabelFromState labels a crashed test run as failed', () => {
   assert.equal(testsLabelFromState({ state: 'pass', passed: 5 }), '5 passed');
   assert.equal(testsLabelFromState({ state: 'pass' }), 'passed');
 });
+
+test('defaultPonytailDir skips partial installs and prefers releases over pre-releases', t => {
+  const tmp = makeTmpDir('pw-agy-ponytail-dir-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const fixtureDir = makePonytailFixture(tmp);
+  const fixtureBoard = path.join(fixtureDir, 'hooks', 'band', 'board.ts');
+  const fixtureLogo = path.join(fixtureDir, 'hooks', 'band', 'logo.ts');
+
+  const fakeHome = path.join(tmp, 'home');
+  const cacheBase = path.join(fakeHome, '.claude', 'plugins', 'cache', 'ponytail', 'ponytail');
+  const installCacheVersion = (ver, includeLogo) => {
+    const bandDir = path.join(cacheBase, ver, 'hooks', 'band');
+    fs.mkdirSync(bandDir, { recursive: true });
+    fs.copyFileSync(fixtureBoard, path.join(bandDir, 'board.ts'));
+    if (includeLogo) fs.copyFileSync(fixtureLogo, path.join(bandDir, 'logo.ts'));
+  };
+
+  installCacheVersion('1.0.0', true);
+  installCacheVersion('1.1.0-rc.1', true);
+  installCacheVersion('2.0.0', false);
+
+  const env = {
+    ...process.env,
+    HOME: fakeHome,
+    PONYTAIL_BAND_DIR: path.join(tmp, 'band'),
+    PONYTAIL_AGY_BRAIN_DIRS: path.join(tmp, 'brain'),
+  };
+  delete env.PONYTAIL_PLUGIN_DIR;
+
+  const res = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT, '--status', '--json'], {
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const status = JSON.parse(res.stdout.trim());
+  assert.equal(status.boardMode, 'ponytail');
+  assert.equal(status.ponytailDir, path.join(cacheBase, '1.0.0'));
+  assert.ok(status.ponytailDir.endsWith('1.0.0'));
+
+  // PONYTAIL_PLUGIN_DIR still overrides discovery.
+  const overrideRes = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT, '--status', '--json'], {
+    env: { ...env, PONYTAIL_PLUGIN_DIR: fixtureDir },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(overrideRes.status, 0, overrideRes.stderr);
+  const overrideStatus = JSON.parse(overrideRes.stdout.trim());
+  assert.equal(overrideStatus.boardMode, 'ponytail');
+  assert.equal(overrideStatus.ponytailDir, fixtureDir);
+
+  // When only pre-releases are loadable, newest numeric core and pre-release tag wins.
+  fs.rmSync(path.join(cacheBase, '1.0.0'), { recursive: true, force: true });
+  installCacheVersion('1.1.0-rc.10', true);
+  installCacheVersion('1.1.0-rc.2', true);
+  installCacheVersion('1.0.0-rc.9', true);
+
+  const preRes = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT, '--status', '--json'], {
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(preRes.status, 0, preRes.stderr);
+  const preStatus = JSON.parse(preRes.stdout.trim());
+  assert.equal(preStatus.boardMode, 'ponytail');
+  assert.equal(preStatus.ponytailDir, path.join(cacheBase, '1.1.0-rc.10'));
+});

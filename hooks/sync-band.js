@@ -62,6 +62,33 @@ function defaultLedgerDir() {
   return path.join(xdg, 'ponytail', 'band');
 }
 
+function parseCacheVersion(name) {
+  const m = /^v?(\d+(?:\.\d+)*)(?:-([^+]+))?(?:\+.*)?$/i.exec(name);
+  if (!m) return { tier: 2, core: [], pre: '', raw: name };
+  const pre = m[2] || '';
+  return {
+    tier: pre ? 1 : 0,
+    core: m[1].split('.').map(Number),
+    pre,
+    raw: name,
+  };
+}
+
+function compareCacheVersions(a, b) {
+  const pa = parseCacheVersion(a);
+  const pb = parseCacheVersion(b);
+  if (pa.tier !== pb.tier) return pa.tier - pb.tier;
+  const len = Math.max(pa.core.length, pb.core.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (pb.core[i] || 0) - (pa.core[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  if (pa.pre !== pb.pre) {
+    return pb.pre.localeCompare(pa.pre, undefined, { numeric: true, sensitivity: 'base' });
+  }
+  return pb.raw.localeCompare(pa.raw, undefined, { numeric: true, sensitivity: 'base' });
+}
+
 /** Discover the installed Ponytail plugin directory across supported agent hosts. */
 function defaultPonytailDir() {
   if (process.env.PONYTAIL_PLUGIN_DIR) return process.env.PONYTAIL_PLUGIN_DIR;
@@ -78,7 +105,7 @@ function defaultPonytailDir() {
         .readdirSync(claudeCacheBase, { withFileTypes: true })
         .filter(entry => entry.isDirectory())
         .map(entry => entry.name)
-        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true, sensitivity: 'base' }));
+        .sort(compareCacheVersions);
       for (const ver of versions) candidates.push(path.join(claudeCacheBase, ver));
     }
   } catch {}
@@ -86,7 +113,12 @@ function defaultPonytailDir() {
 
   for (const dir of candidates) {
     try {
-      if (fs.existsSync(path.join(dir, 'hooks', 'band', 'board.ts'))) return dir;
+      if (
+        fs.existsSync(path.join(dir, 'hooks', 'band', 'board.ts')) &&
+        fs.existsSync(path.join(dir, 'hooks', 'band', 'logo.ts'))
+      ) {
+        return dir;
+      }
     } catch {}
   }
   return candidates[0];
