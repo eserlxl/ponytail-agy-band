@@ -406,6 +406,75 @@ test('upsertCsvRows preserves Claude Code rows, deduplicates agy rows, cleans an
   assert.equal(modelNameFn('Agy · Orchestrator (Carbon)'), 'Agy · Orchestrator (Carbon)');
 });
 
+test('upsertCsvRows aborts on an unreadable ledger', t => {
+  const tmp = makeTmpDir('pw-agy-unreadable-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const ledgerDir = path.join(tmp, 'band');
+  fs.mkdirSync(ledgerDir, { recursive: true });
+
+  const demoFile = path.join(ledgerDir, 'demo.csv');
+  const claudeRow =
+    'cc123456-1700000000000,2026-11-14 09:00,demo,Refactor billing,2.50,4,12.0,900000,12000,75,3,1,0,10 passed,full,claude-opus-5-5';
+  fs.writeFileSync(demoFile, `${CSV_HEADER}\n${claudeRow}\n`, 'utf8');
+  const originalBytes = fs.readFileSync(demoFile);
+
+  const stats = {
+    startedMs: Date.parse('2026-11-15T10:00:00Z'),
+    project: 'demo',
+    name: 'Add retry guard',
+    costUsd: 1.25,
+    turns: 3,
+    agentMs: 300_000,
+    tokensTotal: 450_000,
+    tokensOutput: 9_000,
+    tests: '12 passed',
+    level: 'full',
+    model: 'Agy · Orchestrator (Carbon)',
+  };
+
+  const origReadFileSync = fs.readFileSync;
+  const resolvedDemo = path.resolve(demoFile);
+  fs.readFileSync = function patchedReadFileSync(filePath, ...args) {
+    if (typeof filePath === 'string' && path.resolve(filePath) === resolvedDemo) {
+      const err = new Error(`EIO: i/o error, read '${filePath}'`);
+      err.code = 'EIO';
+      throw err;
+    }
+    return origReadFileSync.call(this, filePath, ...args);
+  };
+  try {
+    assert.throws(
+      () =>
+        upsertCsvRows(ledgerDir, [
+          { conversationId: 'abcdef12-0000-1111-2222-333344445555', project: 'demo', stats },
+        ]),
+      { code: 'EIO' },
+    );
+  } finally {
+    fs.readFileSync = origReadFileSync;
+  }
+
+  assert.deepEqual(fs.readFileSync(demoFile), originalBytes);
+
+  // A missing CSV (ENOENT) still creates the ledger with header and new row.
+  const freshLedgerDir = path.join(tmp, 'band-fresh');
+  fs.mkdirSync(freshLedgerDir, { recursive: true });
+  const freshFile = path.join(freshLedgerDir, 'demo.csv');
+  assert.equal(fs.existsSync(freshFile), false);
+
+  const updated = upsertCsvRows(freshLedgerDir, [
+    { conversationId: 'fedcba98-0000-1111-2222-333344445555', project: 'demo', stats },
+  ]);
+  assert.equal(updated, 1);
+  const freshCsv = fs.readFileSync(freshFile, 'utf8');
+  const freshLines = freshCsv.trim().split('\n');
+  assert.equal(freshLines.length, 2);
+  assert.equal(freshLines[0], CSV_HEADER);
+  assert.ok(freshLines[1].startsWith(`fedcba98-${stats.startedMs},`));
+  assert.ok(freshLines[1].includes(',demo,Add retry guard,'));
+});
+
 test('SessionStart, Stop hooks, and importAllBrains end-to-end flow', t => {
   const tmp = makeTmpDir('pw-agy-hook-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

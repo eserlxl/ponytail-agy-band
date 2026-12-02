@@ -1104,7 +1104,9 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
       let existing = '';
       try {
         existing = fs.readFileSync(file, 'utf8');
-      } catch {}
+      } catch (err) {
+        if (err && err.code !== 'ENOENT') throw err;
+      }
       const existingRows = parseCsvLocal(existing).filter((cols, idx) => !(idx === 0 && cols[0] === 'key'));
       const prefixes = new Set(items.map(it => `${it.conversationId.slice(0, 8)}-`));
       const priorByPrefix = new Map();
