@@ -3184,3 +3184,143 @@ test('hook failures are recorded and reported by --status', t => {
   fs.writeFileSync(lastErrorPath, '[]', 'utf8');
   assert.equal(inspectBandStatus({ brainDirs: [brainDir], ledgerDir, ponytailDir }).lastHookError, undefined);
 });
+
+test('CHECKPOINT steps are billed and [plan review] resets the execution tariff', t => {
+  const tmp = makeTmpDir('pw-agy-checkpoint-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ponytailDir = makePonytailFixture(tmp);
+
+  const model = 'Orchestrator (Carbon)';
+  const parentTranscript = path.join(tmp, 'parent', 'transcript.jsonl');
+  const childTranscript = path.join(tmp, 'child', 'transcript.jsonl');
+
+  const parentPlan = { input_tokens: 1_000_000, cache_read_tokens: 500_000, output_tokens: 100_000, inExec: false };
+  const parentExec = { input_tokens: 800_000, cache_read_tokens: 400_000, output_tokens: 80_000, inExec: true };
+  const parentCheckpoint = { input_tokens: 600_000, cache_read_tokens: 200_000, output_tokens: 60_000, inExec: false };
+
+  const childPlan = { input_tokens: 500_000, cache_read_tokens: 250_000, output_tokens: 50_000, inExec: false };
+  const childExec = { input_tokens: 400_000, cache_read_tokens: 200_000, output_tokens: 40_000, inExec: true };
+  const childCheckpoint = { input_tokens: 300_000, cache_read_tokens: 100_000, output_tokens: 30_000, inExec: false };
+
+  writeJsonl(parentTranscript, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:00:00Z',
+      content:
+        `<USER_REQUEST>\nVerify checkpoint billing\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting \`Model Selection\` from None to ${model}. Do not mention this.\n</USER_SETTINGS_CHANGE>`,
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:00Z',
+      input_tokens: parentPlan.input_tokens,
+      cache_read_tokens: parentPlan.cache_read_tokens,
+      output_tokens: parentPlan.output_tokens,
+      tool_calls: [{ name: 'exit_plan_mode', args: { plan: '"Implement change"' } }],
+    },
+    {
+      step_index: 2,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:02:00Z',
+      input_tokens: parentExec.input_tokens,
+      cache_read_tokens: parentExec.cache_read_tokens,
+      output_tokens: parentExec.output_tokens,
+      tool_calls: [],
+    },
+    {
+      step_index: 3,
+      source: 'MODEL',
+      type: 'SYSTEM_MESSAGE',
+      created_at: '2026-11-15T10:02:30Z',
+      content: '<SYSTEM_MESSAGE>\n[plan review] Returning to planning mode.\n</SYSTEM_MESSAGE>',
+    },
+    {
+      step_index: 4,
+      source: 'MODEL',
+      type: 'CHECKPOINT',
+      created_at: '2026-11-15T10:03:00Z',
+      input_tokens: parentCheckpoint.input_tokens,
+      cache_read_tokens: parentCheckpoint.cache_read_tokens,
+      output_tokens: parentCheckpoint.output_tokens,
+      tool_calls: [],
+    },
+  ]);
+
+  writeJsonl(childTranscript, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:01:30Z',
+      content: 'Subagent task',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:45Z',
+      input_tokens: childPlan.input_tokens,
+      cache_read_tokens: childPlan.cache_read_tokens,
+      output_tokens: childPlan.output_tokens,
+      tool_calls: [{ name: 'exit_plan_mode', args: { plan: '"Implement subtask"' } }],
+    },
+    {
+      step_index: 2,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:02:15Z',
+      input_tokens: childExec.input_tokens,
+      cache_read_tokens: childExec.cache_read_tokens,
+      output_tokens: childExec.output_tokens,
+      tool_calls: [],
+    },
+    {
+      step_index: 3,
+      source: 'MODEL',
+      type: 'SYSTEM_MESSAGE',
+      created_at: '2026-11-15T10:02:45Z',
+      content: '<SYSTEM_MESSAGE>\n[plan review] Returning to planning mode.\n</SYSTEM_MESSAGE>',
+    },
+    {
+      step_index: 4,
+      source: 'MODEL',
+      type: 'CHECKPOINT',
+      created_at: '2026-11-15T10:02:55Z',
+      input_tokens: childCheckpoint.input_tokens,
+      cache_read_tokens: childCheckpoint.cache_read_tokens,
+      output_tokens: childCheckpoint.output_tokens,
+      tool_calls: [],
+    },
+  ]);
+
+  const expectedSteps = [
+    parentPlan,
+    parentExec,
+    parentCheckpoint,
+    childPlan,
+    childExec,
+    childCheckpoint,
+  ];
+  let expectedCost = 0;
+  let expectedTokensTotal = 0;
+  for (const step of expectedSteps) {
+    expectedCost += estimateStepCost(
+      model,
+      step.inExec,
+      step.input_tokens,
+      step.cache_read_tokens,
+      step.output_tokens,
+      ponytailDir,
+    );
+    expectedTokensTotal += step.input_tokens + step.cache_read_tokens + step.output_tokens;
+  }
+
+  const stats = parseAgyTranscript(parentTranscript, {}, [childTranscript], { ponytailDir, allowTempWorkspaces: true });
+  assert.ok(stats);
+  assert.equal(stats.tokensTotal, expectedTokensTotal);
+  assert.equal(stats.costUsd, expectedCost);
+});
