@@ -2479,3 +2479,12 @@ test('tracked JSON manifests parse and tracked files carry no user home paths', 
     .filter(f => homePath.test(fs.readFileSync(path.join(PLUGIN_ROOT, f), 'utf8')));
   assert.deepEqual(offenders, [], 'hardcoded user home paths in tracked files');
 });
+
+test('testsLabelFromState labels a crashed test run as failed', () => {
+  assert.equal(testsLabelFromState({ state: 'fail', failed: 0 }), 'failed');
+  assert.equal(testsLabelFromState({ state: 'fail', failed: 2 }), '2 failed');
+  assert.equal(testsLabelFromState({ state: 'fail' }), 'failed');
+  assert.equal(testsLabelFromState({ state: 'pass', passed: 0 }), '0 passed');
+  assert.equal(testsLabelFromState({ state: 'pass', passed: 5 }), '5 passed');
+  assert.equal(testsLabelFromState({ state: 'pass' }), 'passed');
+});

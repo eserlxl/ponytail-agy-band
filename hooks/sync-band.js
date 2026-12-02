@@ -615,7 +615,7 @@ function testsLabelFromState(tests) {
   if (!tests || tests.state === 'none') return 'not run';
   if (tests.state === 'stale') return 'stale';
   if (tests.state === 'pass') return tests.passed !== undefined ? `${tests.passed} passed` : 'passed';
-  if (tests.state === 'fail') return tests.failed !== undefined ? `${tests.failed} failed` : 'failed';
+  if (tests.state === 'fail') return tests.failed > 0 ? `${tests.failed} failed` : 'failed';
   return 'not run';
 }
 
