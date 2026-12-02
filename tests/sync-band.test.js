@@ -21,6 +21,7 @@ const {
   importAllBrains,
   inspectBandStatus,
   parseAgyTranscript,
+  projectOf,
   rebuildBoardHtml,
   streamJsonl,
   sweepStaleTempFiles,
@@ -1262,6 +1263,17 @@ test('isSourceCodeFile checks SKIP_SOURCE_DIR relative to repo root even under a
   assert.equal(sSrc.tests, 'stale');
 });
 
+test('project inference resolves worktree folders to the main project', t => {
+  const tmp = makeTmpDir('pw-agy-worktree-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  for (const relativePath of ['.claude/worktrees/feat/src', '.worktrees/feat', '.git/worktrees/feat']) {
+    const cwd = path.join(tmp, 'myproj', relativePath);
+    fs.mkdirSync(cwd, { recursive: true });
+    assert.equal(projectOf(cwd, new Map(), new Map()), 'myproj', relativePath);
+  }
+});
+
 test('handleHookPayload keeps valid cached cwd when Stop passes ignored paths and projectOf resolves deleted git subdirs', t => {
   const tmp = makeTmpDir('pw-agy-cwd-guard-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -1271,7 +1283,6 @@ test('handleHookPayload keeps valid cached cwd when Stop passes ignored paths an
   fs.mkdirSync(repo, { recursive: true });
   spawnSync('git', ['init', repo], { stdio: 'ignore' });
 
-  const { projectOf } = require(SYNC_SCRIPT);
   assert.equal(projectOf(path.join(repo, 'missing', 'nested'), new Map()), 'real-repo');
 
   const convId = '11111111-1111-1111-1111-111111111111';
