@@ -2974,7 +2974,12 @@ test('defaultPonytailDir skips partial installs and prefers releases over pre-re
 
 test('hook failures are recorded and reported by --status', t => {
   const tmp = makeTmpDir('pw-agy-last-error-');
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const prevBrainEnv = process.env.PONYTAIL_AGY_BRAIN_DIRS;
+  t.after(() => {
+    if (prevBrainEnv === undefined) delete process.env.PONYTAIL_AGY_BRAIN_DIRS;
+    else process.env.PONYTAIL_AGY_BRAIN_DIRS = prevBrainEnv;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
 
   const ponytailDir = makePonytailFixture(tmp);
   const brainDir = path.join(tmp, 'brain');
@@ -3069,8 +3074,18 @@ test('hook failures are recorded and reported by --status', t => {
     /  lastHookError: \d{4}-\d{2}-\d{2}T\S+ Stop: .*unexpected CSV header/i,
   );
 
-  // Fixing the header and running --import removes .agy-last-error.json.
+  // Fixing the header and running a --brain-dir scoped import leaves .agy-last-error.json in place.
   fs.writeFileSync(csvPath, `${CSV_HEADER}\n`, 'utf8');
+  const scopedImportRes = spawnSync(
+    process.execPath,
+    ['--no-warnings', SYNC_SCRIPT, '--import', '--brain-dir', brainDir],
+    { env, encoding: 'utf8', timeout: 15000 },
+  );
+  assert.equal(scopedImportRes.status, 0, scopedImportRes.stderr);
+  assert.equal(fs.existsSync(lastErrorPath), true);
+  assert.equal(inspectBandStatus({ brainDirs: [brainDir], ledgerDir, ponytailDir }).lastHookError?.at, statusJson.lastHookError.at);
+
+  // Running an unfiltered default --import removes .agy-last-error.json.
   const importRes = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT, '--import'], {
     env,
     encoding: 'utf8',
@@ -3086,6 +3101,62 @@ test('hook failures are recorded and reported by --status', t => {
   });
   assert.equal(clearedJsonRes.status, 0, clearedJsonRes.stderr);
   assert.equal(JSON.parse(clearedJsonRes.stdout.trim()).lastHookError, undefined);
+
+  // A hook failure recorded mid-import (newer `at`) survives a default importAllBrains run.
+  process.env.PONYTAIL_AGY_BRAIN_DIRS = brainDir;
+  const initialError = { at: '2026-11-15T10:00:00.000Z', event: 'Stop', message: 'older hook failure' };
+  const newerError = { at: '2026-11-15T10:00:05.000Z', event: 'Stop', message: 'mid-import hook failure' };
+  fs.writeFileSync(lastErrorPath, `${JSON.stringify(initialError)}\n`, 'utf8');
+  const origReaddirSync = fs.readdirSync;
+  let injectedMidImport = false;
+  try {
+    fs.readdirSync = (dir, ...args) => {
+      if (!injectedMidImport && dir === brainDir) {
+        injectedMidImport = true;
+        fs.writeFileSync(lastErrorPath, `${JSON.stringify(newerError)}\n`, 'utf8');
+      }
+      return origReaddirSync(dir, ...args);
+    };
+    importAllBrains({ ledgerDir, ponytailDir, allowTempWorkspaces: true });
+  } finally {
+    fs.readdirSync = origReaddirSync;
+  }
+  assert.equal(injectedMidImport, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(lastErrorPath, 'utf8')), newerError);
+
+  // An unreadable brain directory prevents clearing .agy-last-error.json.
+  try {
+    fs.readdirSync = (dir, ...args) => {
+      if (dir === brainDir) throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+      return origReaddirSync(dir, ...args);
+    };
+    importAllBrains({ ledgerDir, ponytailDir, allowTempWorkspaces: true });
+  } finally {
+    fs.readdirSync = origReaddirSync;
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(lastErrorPath, 'utf8')), newerError);
+
+  // A subsequent complete default import clears the unchanged error.
+  importAllBrains({ ledgerDir, ponytailDir, allowTempWorkspaces: true });
+  assert.equal(fs.existsSync(lastErrorPath), false);
+
+  // A failure recorded mid-import when no error file existed at start also survives.
+  const freshError = { at: '2026-11-15T10:00:10.000Z', event: 'Stop', message: 'fresh mid-import failure' };
+  let injectedFresh = false;
+  try {
+    fs.readdirSync = (dir, ...args) => {
+      if (!injectedFresh && dir === brainDir) {
+        injectedFresh = true;
+        fs.writeFileSync(lastErrorPath, `${JSON.stringify(freshError)}\n`, 'utf8');
+      }
+      return origReaddirSync(dir, ...args);
+    };
+    importAllBrains({ ledgerDir, ponytailDir, allowTempWorkspaces: true });
+  } finally {
+    fs.readdirSync = origReaddirSync;
+  }
+  assert.equal(injectedFresh, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(lastErrorPath, 'utf8')), freshError);
 
   // Malformed stdin JSON records event "unknown" and stays fail-open.
   const badJsonRes = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT], {

@@ -1612,6 +1612,8 @@ function importAllBrains(options = {}) {
   const prevCacheEntries = hasValidImportCache ? rawImportCache.entries : {};
   const nextCacheEntries = {};
   let cacheDirty = !fs.existsSync(importCachePath) || !hasValidImportCache;
+  const lastErrorPath = path.join(ledgerDir, LAST_ERROR_FILE);
+  const initialLastError = readJsonSafe(lastErrorPath, null);
   const unreadableDirs = new Set();
   const sessions = new Map(collectBrainSessions(brainDirs, unreadableDirs).map(s => [s.id, s]));
   const hasExplicitBrainDirs = Array.isArray(options.brainDirs);
@@ -1811,11 +1813,16 @@ function importAllBrains(options = {}) {
     const rowsToUpsert = targetEntries.map(({ conversationId, project, stats }) => ({ conversationId, project, stats }));
     const rowsUpdated = rowsToUpsert.length > 0 ? upsertCsvRows(ledgerDir, rowsToUpsert, { removePrefixes }) : 0;
     const htmlRes = rebuildBoardHtml(ledgerDir, ponytailDir);
-    // Only a full re-sync proves the failed hook's session is in the ledger again.
-    if (!projectFilter) {
-      try {
-        fs.rmSync(path.join(ledgerDir, LAST_ERROR_FILE), { force: true });
-      } catch {}
+    // Only a complete default re-sync clears the hook error observed before scanning.
+    if (!projectFilter && !hasExplicitBrainDirs && unreadableDirs.size === 0) {
+      const currentLastError = readJsonSafe(lastErrorPath, null);
+      const initialAt = isPlainObject(initialLastError) ? initialLastError.at : undefined;
+      const currentAt = isPlainObject(currentLastError) ? currentLastError.at : undefined;
+      if (currentAt === initialAt) {
+        try {
+          fs.rmSync(lastErrorPath, { force: true });
+        } catch {}
+      }
     }
     return { updated: rowsUpdated, boardResult: htmlRes };
   });
