@@ -2479,7 +2479,7 @@ test('Chain A regressions: empty brainDirs, non-object JSON recovery, child CSV 
   assert.ok(humanStatus.stdout.includes('boardCompileError:'));
 });
 
-test('manifest versions stay in lockstep and scripts/bump-version.sh handles bumps, dry-run, guards, and --gate', () => {
+test('manifest versions stay in lockstep and scripts/bump-version.sh handles bumps, dry-run, guards, --gate, and rollback', () => {
   const BUMP_SCRIPT = path.join(PLUGIN_ROOT, 'scripts', 'bump-version.sh');
   const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
@@ -2704,6 +2704,41 @@ test('manifest versions stay in lockstep and scripts/bump-version.sh handles bum
     assert.equal(passGateRes.status, 0, passGateRes.stderr);
     assert.equal(JSON.parse(passGateFx.readState().pluginRaw).version, '0.1.1');
     assert.equal(JSON.parse(passGateFx.readState().pkgRaw).version, '0.1.1');
+
+    // 6. A failed changelog rename rolls back both manifest writes.
+    const rollbackFx = makeFixture();
+    const originalFiles = new Map(
+      ['plugin.json', 'package.json', 'CHANGELOG.md'].map(file => [
+        file,
+        fs.readFileSync(path.join(rollbackFx.dir, file)),
+      ]),
+    );
+    const shimName = 'fail-changelog-rename.cjs';
+    fs.writeFileSync(path.join(rollbackFx.dir, shimName), `
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const renameSync = fs.renameSync;
+fs.renameSync = (source, destination) => {
+  if (destination.endsWith('CHANGELOG.md')) {
+    for (const file of ['plugin.json', 'package.json']) {
+      const manifestPath = path.join(path.dirname(destination), file);
+      assert.equal(JSON.parse(fs.readFileSync(manifestPath, 'utf8')).version, '0.1.1', file);
+    }
+    throw new Error('injected CHANGELOG.md rename failure');
+  }
+  return renameSync(source, destination);
+};
+`, 'utf8');
+
+    const rollbackRes = rollbackFx.run(['patch'], { NODE_OPTIONS: `--require ./${shimName}` });
+    assert.equal(rollbackRes.status, 1, rollbackRes.stderr);
+    assert.match(rollbackRes.stderr, /injected CHANGELOG\.md rename failure/);
+    assert.match(rollbackRes.stderr, /restored all modified files/);
+    for (const [file, original] of originalFiles) {
+      assert.deepEqual(fs.readFileSync(path.join(rollbackFx.dir, file)), original, `${file} bytes changed`);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
