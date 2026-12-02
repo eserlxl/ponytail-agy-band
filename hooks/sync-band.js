@@ -90,9 +90,8 @@ function compareCacheVersions(a, b) {
   return pb.raw.localeCompare(pa.raw, undefined, { numeric: true, sensitivity: 'base' });
 }
 
-/** Discover the installed Ponytail plugin directory across supported agent hosts. */
-function defaultPonytailDir() {
-  if (process.env.PONYTAIL_PLUGIN_DIR) return process.env.PONYTAIL_PLUGIN_DIR;
+/** List candidate Ponytail plugin directories across supported agent hosts in discovery order. */
+function ponytailCandidates() {
   const home = os.homedir();
   const candidates = [
     path.join(home, '.gemini', 'config', 'plugins', 'ponytail'),
@@ -111,7 +110,13 @@ function defaultPonytailDir() {
     }
   } catch {}
   candidates.push(claudeCacheBase);
+  return candidates;
+}
 
+/** Discover the installed Ponytail plugin directory across supported agent hosts. */
+function defaultPonytailDir() {
+  if (process.env.PONYTAIL_PLUGIN_DIR) return process.env.PONYTAIL_PLUGIN_DIR;
+  const candidates = ponytailCandidates();
   for (const dir of candidates) {
     try {
       if (
@@ -352,22 +357,41 @@ function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
-const cachedClaudePrices = new Map();
-function getClaudePrices(ponytailDir) {
-  const dir = ponytailDir || defaultPonytailDir();
-  const key = path.resolve(dir);
-  if (cachedClaudePrices.has(key)) return cachedClaudePrices.get(key);
-  const importer = path.join(dir, 'hooks', 'ponytail-band-import.js');
-  let prices = BUILTIN_CLAUDE_PRICES;
+/** Resolve the hooks/ponytail-band-import.js path used for Claude pricing, or null if built-ins apply. */
+function resolveClaudePriceImporter(ponytailDir) {
+  const discoveredDir = ponytailDir ? null : defaultPonytailDir();
+  const dir = ponytailDir || discoveredDir;
+  const primary = path.join(dir, 'hooks', 'ponytail-band-import.js');
   try {
-    if (fs.existsSync(importer)) {
-      const mod = require(importer);
-      if (mod && mod.PRICES && typeof mod.PRICES === 'object') {
-        prices = { ...BUILTIN_CLAUDE_PRICES, ...mod.PRICES };
+    if (fs.existsSync(primary)) return path.resolve(primary);
+  } catch {}
+  if (!process.env.PONYTAIL_PLUGIN_DIR) {
+    const defaultDir = discoveredDir ?? defaultPonytailDir();
+    if (path.resolve(dir) === path.resolve(defaultDir)) {
+      for (const candidate of ponytailCandidates()) {
+        const importer = path.join(candidate, 'hooks', 'ponytail-band-import.js');
+        try {
+          if (fs.existsSync(importer)) return path.resolve(importer);
+        } catch {}
       }
     }
+  }
+  return null;
+}
+
+const cachedClaudePrices = new Map();
+function getClaudePrices(ponytailDir) {
+  const importer = resolveClaudePriceImporter(ponytailDir);
+  if (!importer) return BUILTIN_CLAUDE_PRICES;
+  if (cachedClaudePrices.has(importer)) return cachedClaudePrices.get(importer);
+  let prices = BUILTIN_CLAUDE_PRICES;
+  try {
+    const mod = require(importer);
+    if (mod && mod.PRICES && typeof mod.PRICES === 'object') {
+      prices = { ...BUILTIN_CLAUDE_PRICES, ...mod.PRICES };
+    }
   } catch {}
-  cachedClaudePrices.set(key, prices);
+  cachedClaudePrices.set(importer, prices);
   return prices;
 }
 
@@ -569,11 +593,19 @@ function normalizeClaudeId(model) {
   return s;
 }
 
-function estimateStepCost(model, inExecPhase, inputTokens, cacheReadTokens, outputTokens, ponytailDir) {
+function estimateStepCost(
+  model,
+  inExecPhase,
+  inputTokens,
+  cacheReadTokens,
+  outputTokens,
+  ponytailDir,
+  preloadedClaudePrices,
+) {
   const raw = String(model || '').trim().toLowerCase();
   if (!raw || raw === 'auto' || raw === 'none') return null;
 
-  const claudePrices = getClaudePrices(ponytailDir);
+  const claudePrices = preloadedClaudePrices || getClaudePrices(ponytailDir);
   const claudeId = normalizeClaudeId(raw);
   if (claudePrices[claudeId]) {
     const p = claudePrices[claudeId];
@@ -831,6 +863,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
   let startedMs = NaN;
   let level = validLevels.has(options.defaultLevel) ? options.defaultLevel : defaultPonytailLevel();
 
+  let claudePrices;
   const billStep = (rec, model, inExec, trackDominant) => {
     const inp = rec.input_tokens || 0;
     const cr = rec.cache_read_tokens || 0;
@@ -841,7 +874,8 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
     if (trackDominant && model) {
       modelReplyCounts[model] = (modelReplyCounts[model] || 0) + 1;
     }
-    const c = estimateStepCost(model, inExec, inp, cr, out, ponytailDir);
+    if (!claudePrices) claudePrices = getClaudePrices(ponytailDir);
+    const c = estimateStepCost(model, inExec, inp, cr, out, ponytailDir, claudePrices);
     if (c === null) anyUnpriced = true;
     else totalCost += c;
   };
@@ -1710,7 +1744,8 @@ function importAllBrains(options = {}) {
   const entries = [];
   const allowTemp = Boolean(options.allowTempWorkspaces || process.env.PONYTAIL_AGY_ALLOW_TEMP === '1');
   const defaultLevel = defaultPonytailLevel();
-  const envSig = `${ponytailDir}|${allowTemp}|${defaultLevel}`;
+  const priceImporter = resolveClaudePriceImporter(ponytailDir) || '';
+  const envSig = `${ponytailDir}|${priceImporter}|${allowTemp}|${defaultLevel}`;
 
   for (const [id, info] of sessions) {
     if (childToParent.has(id)) continue;
@@ -2091,6 +2126,7 @@ module.exports = {
   parseAgyTranscript,
   projectOf,
   rebuildBoardHtml,
+  resolveClaudePriceImporter,
   streamJsonl,
   sweepStaleTempFiles,
   testsLabelFromState,

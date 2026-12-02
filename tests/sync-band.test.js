@@ -23,6 +23,7 @@ const {
   parseAgyTranscript,
   projectOf,
   rebuildBoardHtml,
+  resolveClaudePriceImporter,
   streamJsonl,
   sweepStaleTempFiles,
   testsLabelFromState,
@@ -3334,4 +3335,161 @@ test('CHECKPOINT steps are billed and [plan review] resets the execution tariff'
   assert.ok(stats);
   assert.equal(stats.tokensTotal, expectedTokensTotal);
   assert.equal(stats.costUsd, expectedCost);
+});
+
+test('getClaudePrices finds the importer of an install without logo.ts', t => {
+  const tmp = makeTmpDir('pw-agy-claude-prices-nologo-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const fakeHome = path.join(tmp, 'home');
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const repoDir = path.join(tmp, 'claude-price-app');
+  const emptyPonytailDir = path.join(tmp, 'empty-ponytail');
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(emptyPonytailDir, { recursive: true });
+  spawnSync('git', ['init', repoDir], { stdio: 'ignore' });
+
+  const cacheBase = path.join(fakeHome, '.claude', 'plugins', 'cache', 'ponytail', 'ponytail');
+  const importerV1 = path.join(cacheBase, '1.0.0', 'hooks', 'ponytail-band-import.js');
+  fs.mkdirSync(path.dirname(importerV1), { recursive: true });
+  fs.writeFileSync(
+    importerV1,
+    `exports.PRICES = {\n  'claude-opus-5-5': [123, 0, 0, 0, 0],\n};\n`,
+    'utf8',
+  );
+
+  const convId = '12345678-aaaa-bbbb-cccc-dddddddddddd';
+  const transcriptPath = path.join(brainDir, convId, '.system_generated', 'logs', 'transcript.jsonl');
+  writeJsonl(transcriptPath, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:00:00Z',
+      content:
+        '<USER_REQUEST>\nCheck custom Claude pricing\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to claude-opus-5-5.\n</USER_SETTINGS_CHANGE>',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:00:10Z',
+      input_tokens: 1_000_000,
+      cache_read_tokens: 0,
+      output_tokens: 0,
+      tool_calls: [{ name: 'read_file', args: { Path: JSON.stringify(path.join(repoDir, 'index.js')) } }],
+    },
+  ]);
+
+  const env = {
+    ...process.env,
+    HOME: fakeHome,
+    PONYTAIL_BAND_DIR: ledgerDir,
+    PONYTAIL_AGY_BRAIN_DIRS: brainDir,
+    PONYTAIL_AGY_ALLOW_TEMP: '1',
+  };
+  delete env.PONYTAIL_PLUGIN_DIR;
+
+  const runCli = (args, runEnv = env) =>
+    spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT, ...args], {
+      env: runEnv,
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+
+  const csvPath = path.join(ledgerDir, 'claude-price-app.csv');
+  const readCost = () => {
+    const lines = fs.readFileSync(csvPath, 'utf8').trim().split('\n');
+    assert.equal(lines.length, 2);
+    return lines[1].split(',')[4];
+  };
+
+  // Discovered install with no hooks/band still supplies custom Claude PRICES.
+  const firstImport = runCli(['--import', '--json']);
+  assert.equal(firstImport.status, 0, firstImport.stderr);
+  const firstRes = JSON.parse(firstImport.stdout.trim());
+  assert.equal(firstRes.sessionsFound, 1);
+  assert.equal(firstRes.cachedSessions, 0);
+  assert.equal(readCost(), '123.00');
+
+  // Board discovery still treats an install without hooks/band as standalone.
+  const statusRes = runCli(['--status', '--json']);
+  assert.equal(statusRes.status, 0, statusRes.stderr);
+  const status = JSON.parse(statusRes.stdout.trim());
+  assert.equal(status.boardMode, 'standalone');
+  assert.equal(status.ponytailDir, null);
+
+  // Unchanged price source hits the import cache.
+  const cachedImport = runCli(['--import', '--json']);
+  assert.equal(cachedImport.status, 0, cachedImport.stderr);
+  assert.equal(JSON.parse(cachedImport.stdout.trim()).cachedSessions, 1);
+  assert.equal(readCost(), '123.00');
+
+  // Installing a newer importer changes the resolved price source and invalidates cached rows.
+  const importerV2 = path.join(cacheBase, '2.0.0', 'hooks', 'ponytail-band-import.js');
+  fs.mkdirSync(path.dirname(importerV2), { recursive: true });
+  fs.writeFileSync(
+    importerV2,
+    `exports.PRICES = {\n  'claude-opus-5-5': [234, 0, 0, 0, 0],\n};\n`,
+    'utf8',
+  );
+  const v2Import = runCli(['--import', '--json']);
+  assert.equal(v2Import.status, 0, v2Import.stderr);
+  const v2Res = JSON.parse(v2Import.stdout.trim());
+  assert.equal(v2Res.cachedSessions, 0);
+  assert.equal(v2Res.rowsUpdated, 1);
+  assert.equal(readCost(), '234.00');
+
+  // Exported helper reports the importer path actually used and respects explicit overrides.
+  assert.equal(resolveClaudePriceImporter(path.join(cacheBase, '1.0.0')), path.resolve(importerV1));
+  assert.equal(resolveClaudePriceImporter(emptyPonytailDir), null);
+  const probe = spawnSync(
+    process.execPath,
+    [
+      '-e',
+      `const { resolveClaudePriceImporter, importAllBrains } = require(${JSON.stringify(SYNC_SCRIPT)});
+console.log(JSON.stringify({
+  discovered: resolveClaudePriceImporter(),
+  explicitOther: resolveClaudePriceImporter(${JSON.stringify(emptyPonytailDir)}),
+  explicitOpt: (() => {
+    const r = importAllBrains({
+      brainDirs: [${JSON.stringify(brainDir)}],
+      ledgerDir: ${JSON.stringify(path.join(tmp, 'band-opt'))},
+      ponytailDir: ${JSON.stringify(emptyPonytailDir)},
+      allowTempWorkspaces: true,
+    });
+    return { r, csv: require('fs').readFileSync(${JSON.stringify(path.join(tmp, 'band-opt', 'claude-price-app.csv'))}, 'utf8') };
+  })(),
+}));`,
+    ],
+    { env, encoding: 'utf8', timeout: 15000 },
+  );
+  assert.equal(probe.status, 0, probe.stderr);
+  const probeData = JSON.parse(probe.stdout.trim());
+  assert.equal(probeData.discovered, path.resolve(importerV2));
+  assert.equal(probeData.explicitOther, null);
+  assert.equal(probeData.explicitOpt.csv.trim().split('\n')[1].split(',')[4], '4.00');
+
+  // Explicit PONYTAIL_PLUGIN_DIR stays authoritative and uses built-in rates when it has no importer.
+  const envOverrideImport = runCli(['--import', '--json'], { ...env, PONYTAIL_PLUGIN_DIR: emptyPonytailDir });
+  assert.equal(envOverrideImport.status, 0, envOverrideImport.stderr);
+  assert.equal(JSON.parse(envOverrideImport.stdout.trim()).cachedSessions, 0);
+  assert.equal(readCost(), '4.00');
+
+  // Explicit --ponytail-dir stays authoritative even with PONYTAIL_PLUGIN_DIR unset.
+  const cliOverrideImport = runCli(['--import', '--json', '--ponytail-dir', emptyPonytailDir]);
+  assert.equal(cliOverrideImport.status, 0, cliOverrideImport.stderr);
+  assert.equal(readCost(), '4.00');
+
+  // Returning to discovery restores v2 custom rate; removing all importers invalidates cache back to built-ins.
+  const restoreV2 = runCli(['--import', '--json']);
+  assert.equal(restoreV2.status, 0, restoreV2.stderr);
+  assert.equal(readCost(), '234.00');
+
+  fs.rmSync(cacheBase, { recursive: true, force: true });
+  const clearedImport = runCli(['--import', '--json']);
+  assert.equal(clearedImport.status, 0, clearedImport.stderr);
+  assert.equal(JSON.parse(clearedImport.stdout.trim()).cachedSessions, 0);
+  assert.equal(readCost(), '4.00');
 });
