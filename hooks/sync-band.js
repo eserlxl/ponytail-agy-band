@@ -164,6 +164,7 @@ let atomicSeq = 0;
 const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4));
 const activeLedgerLocks = new Map();
 const LOCK_STALE_MS = 15000;
+const LOCK_MAX_HOLD_MS = 5 * 60 * 1000;
 const TMP_ORPHAN_RE = /\.tmp\.\d+(?:\.\d+\.\d+)?$/;
 
 function defaultLockTimeoutMs() {
@@ -221,6 +222,24 @@ function writeAtomic(filePath, content) {
   }
 }
 
+function parseLockPid(token) {
+  const m = /^(\d+)(?::|\r?\n|$)/.exec(String(token || ''));
+  if (!m) return null;
+  const pid = Number(m[1]);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
+function isLockHolderAlive(token) {
+  const pid = parseLockPid(token);
+  if (pid === null) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
 /** Serialize read-modify-write ledger mutations across concurrent hook/import processes. */
 function withLedgerLock(ledgerDir, fn, timeoutOrOpts, staleMsArg) {
   const key = path.resolve(ledgerDir);
@@ -239,6 +258,9 @@ function withLedgerLock(ledgerDir, fn, timeoutOrOpts, staleMsArg) {
     : { timeoutMs: timeoutOrOpts, staleMs: staleMsArg };
   const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : defaultLockTimeoutMs();
   const staleMs = Number.isFinite(opts.staleMs) && opts.staleMs > 0 ? opts.staleMs : LOCK_STALE_MS;
+  const maxHoldMs = Math.max(LOCK_MAX_HOLD_MS, staleMs);
+  const isReapableLock = (ageMs, token) =>
+    ageMs > staleMs && (ageMs > maxHoldMs || !isLockHolderAlive(token));
 
   fs.mkdirSync(ledgerDir, { recursive: true });
   const lockPath = path.join(ledgerDir, '.agy-band.lock');
@@ -268,27 +290,32 @@ function withLedgerLock(ledgerDir, fn, timeoutOrOpts, staleMsArg) {
       let reaped = false;
       try {
         const st = fs.statSync(lockPath);
-        if (Date.now() - st.mtimeMs > staleMs) {
+        const ageMs = Date.now() - st.mtimeMs;
+        if (ageMs > staleMs) {
           const staleToken = readLockToken(lockPath);
-          let reapAcquired = false;
-          try {
+          if (isReapableLock(ageMs, staleToken)) {
+            let reapAcquired = false;
             try {
-              const rst = fs.statSync(reapPath);
-              if (Date.now() - rst.mtimeMs > staleMs) fs.rmSync(reapPath, { force: true });
-            } catch {}
-            const rfd = fs.openSync(reapPath, 'wx');
-            fs.closeSync(rfd);
-            reapAcquired = true;
-            const st2 = fs.statSync(lockPath);
-            if (Date.now() - st2.mtimeMs > staleMs && readLockToken(lockPath) === staleToken) {
-              fs.rmSync(lockPath, { force: true });
-              reaped = true;
-            }
-          } catch {} finally {
-            if (reapAcquired) {
               try {
-                fs.rmSync(reapPath, { force: true });
+                const rst = fs.statSync(reapPath);
+                if (Date.now() - rst.mtimeMs > staleMs) fs.rmSync(reapPath, { force: true });
               } catch {}
+              const rfd = fs.openSync(reapPath, 'wx');
+              fs.closeSync(rfd);
+              reapAcquired = true;
+              const st2 = fs.statSync(lockPath);
+              const age2 = Date.now() - st2.mtimeMs;
+              const token2 = readLockToken(lockPath);
+              if (token2 === staleToken && isReapableLock(age2, token2)) {
+                fs.rmSync(lockPath, { force: true });
+                reaped = true;
+              }
+            } catch {} finally {
+              if (reapAcquired) {
+                try {
+                  fs.rmSync(reapPath, { force: true });
+                } catch {}
+              }
             }
           }
         }
@@ -2046,6 +2073,7 @@ if (require.main === module) {
 
 module.exports = {
   CSV_HEADER,
+  LOCK_MAX_HOLD_MS,
   collectBrainSessions,
   discoverChildIds,
   estimateStepCost,

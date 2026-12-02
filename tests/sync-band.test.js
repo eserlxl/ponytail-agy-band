@@ -13,6 +13,7 @@ const SYNC_SCRIPT = path.join(PLUGIN_ROOT, 'hooks', 'sync-band.js');
 
 const {
   CSV_HEADER,
+  LOCK_MAX_HOLD_MS,
   collectBrainSessions,
   estimateStepCost,
   formatBoardModel,
@@ -1802,6 +1803,93 @@ test('withLedgerLock sweeps stale atomic write temp files and honors PONYTAIL_LO
   const start = Date.now();
   assert.throws(() => withLedgerLock(ledgerDir, () => {}), /Timed out waiting for ledger lock/);
   assert.ok(Date.now() - start < 1000, 'should honor PONYTAIL_LOCK_TIMEOUT_MS instead of waiting 5000ms');
+});
+
+test('withLedgerLock does not reap a lock held by a live process', t => {
+  const tmp = makeTmpDir('pw-agy-live-lock-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ledgerDir = path.join(tmp, 'band');
+  fs.mkdirSync(ledgerDir, { recursive: true });
+  const lockFile = path.join(ledgerDir, '.agy-band.lock');
+
+  // A 60 s old lock owned by a live pid must not be reaped.
+  const liveToken = `${process.pid}:${Date.now() - 60_000}:1\n`;
+  fs.writeFileSync(lockFile, liveToken, 'utf8');
+  const staleAge = new Date(Date.now() - 60_000);
+  fs.utimesSync(lockFile, staleAge, staleAge);
+
+  let entered = false;
+  assert.throws(
+    () =>
+      withLedgerLock(
+        ledgerDir,
+        () => {
+          entered = true;
+        },
+        { timeoutMs: 60 },
+      ),
+    /Timed out waiting for ledger lock/,
+  );
+  assert.equal(entered, false);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), liveToken);
+
+  // A 60 s old lock whose pid returns EPERM (live process owned by another user) must not be reaped.
+  const epermPid = 424242;
+  const epermToken = `${epermPid}:${Date.now() - 60_000}:1\n`;
+  fs.writeFileSync(lockFile, epermToken, 'utf8');
+  fs.utimesSync(lockFile, staleAge, staleAge);
+  const origKill = process.kill;
+  process.kill = function patchedKill(pid, sig) {
+    if (pid === epermPid && sig === 0) {
+      const err = new Error('operation not permitted');
+      err.code = 'EPERM';
+      throw err;
+    }
+    return origKill.call(this, pid, sig);
+  };
+  try {
+    assert.throws(
+      () =>
+        withLedgerLock(
+          ledgerDir,
+          () => {
+            entered = true;
+          },
+          { timeoutMs: 60 },
+        ),
+      /Timed out waiting for ledger lock/,
+    );
+  } finally {
+    process.kill = origKill;
+  }
+  assert.equal(entered, false);
+  assert.equal(fs.readFileSync(lockFile, 'utf8'), epermToken);
+
+  // The same live-pid lock aged past LOCK_MAX_HOLD_MS is reaped.
+  fs.writeFileSync(lockFile, liveToken, 'utf8');
+  const overAge = new Date(Date.now() - LOCK_MAX_HOLD_MS - 10_000);
+  fs.utimesSync(lockFile, overAge, overAge);
+  const overAgeResult = withLedgerLock(ledgerDir, () => 'entered-over-age', { timeoutMs: 200 });
+  assert.equal(overAgeResult, 'entered-over-age');
+  assert.equal(fs.existsSync(lockFile), false);
+
+  // A 60 s old lock naming a dead pid is reaped.
+  let deadPid = 999_999;
+  for (let candidate = 999_999; candidate < 1_010_000; candidate++) {
+    try {
+      process.kill(candidate, 0);
+    } catch (err) {
+      if (err && err.code === 'ESRCH') {
+        deadPid = candidate;
+        break;
+      }
+    }
+  }
+  fs.writeFileSync(lockFile, `${deadPid}:${Date.now() - 60_000}:1\n`, 'utf8');
+  fs.utimesSync(lockFile, staleAge, staleAge);
+  const deadResult = withLedgerLock(ledgerDir, () => 'entered-dead', { timeoutMs: 200 });
+  assert.equal(deadResult, 'entered-dead');
+  assert.equal(fs.existsSync(lockFile), false);
 });
 
 test('importAllBrains caches unchanged transcripts across runs, invalidates on child edits, and supports --force', t => {
