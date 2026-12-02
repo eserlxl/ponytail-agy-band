@@ -85,7 +85,22 @@ function compareCacheVersions(a, b) {
     if (diff !== 0) return diff;
   }
   if (pa.pre !== pb.pre) {
-    return pb.pre.localeCompare(pa.pre, undefined, { numeric: true, sensitivity: 'base' });
+    const aIdentifiers = pa.pre.split('.');
+    const bIdentifiers = pb.pre.split('.');
+    const sharedLength = Math.min(aIdentifiers.length, bIdentifiers.length);
+    for (let i = 0; i < sharedLength; i++) {
+      const aId = aIdentifiers[i];
+      const bId = bIdentifiers[i];
+      if (aId === bId) continue;
+      const aNumeric = /^\d+$/.test(aId);
+      const bNumeric = /^\d+$/.test(bId);
+      if (aNumeric !== bNumeric) return aNumeric ? 1 : -1;
+      if (!aNumeric) return aId < bId ? 1 : -1;
+      const diff = BigInt(bId) - BigInt(aId);
+      if (diff !== 0n) return diff > 0n ? 1 : -1;
+    }
+    const diff = bIdentifiers.length - aIdentifiers.length;
+    if (diff !== 0) return diff;
   }
   return pb.raw.localeCompare(pa.raw, undefined, { numeric: true, sensitivity: 'base' });
 }
@@ -2117,6 +2132,7 @@ module.exports = {
   CSV_HEADER,
   LOCK_MAX_HOLD_MS,
   collectBrainSessions,
+  compareCacheVersions,
   discoverChildIds,
   estimateStepCost,
   formatBoardModel,

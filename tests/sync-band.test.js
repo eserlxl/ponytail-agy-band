@@ -15,6 +15,7 @@ const {
   CSV_HEADER,
   LOCK_MAX_HOLD_MS,
   collectBrainSessions,
+  compareCacheVersions,
   estimateStepCost,
   formatBoardModel,
   handleHookPayload,
@@ -2923,6 +2924,29 @@ test('testsLabelFromState labels a crashed test run as failed', () => {
   assert.equal(testsLabelFromState({ state: 'pass', passed: 0 }), '0 passed');
   assert.equal(testsLabelFromState({ state: 'pass', passed: 5 }), '5 passed');
   assert.equal(testsLabelFromState({ state: 'pass' }), 'passed');
+});
+
+test('compareCacheVersions follows SemVer pre-release precedence', () => {
+  const versions = [
+    '1.0.0-beta10',
+    '1.0.0-beta2',
+    '1.0.0-rc.10',
+    '1.0.0-rc.2',
+    '1.0.0-rc.2.1',
+    '1.0.0-1',
+    '1.0.0',
+  ];
+  assert.deepEqual(versions.sort(compareCacheVersions), [
+    '1.0.0',
+    '1.0.0-rc.10',
+    '1.0.0-rc.2.1',
+    '1.0.0-rc.2',
+    '1.0.0-beta2',
+    '1.0.0-beta10',
+    '1.0.0-1',
+  ]);
+  // A longer identifier set wins even when the raw names differ (here by a "v" prefix).
+  assert.ok(compareCacheVersions('1.0.0-rc.1.1', 'v1.0.0-rc.1') < 0);
 });
 
 test('defaultPonytailDir skips partial installs and prefers releases over pre-releases', t => {
