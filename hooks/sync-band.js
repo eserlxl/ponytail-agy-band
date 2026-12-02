@@ -24,6 +24,7 @@ const CSV_HEADER =
 const IDLE_MS = 30 * 60000;
 const STDIN_TIMEOUT_MS = 4000;
 const SESSION_META_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const LAST_ERROR_FILE = '.agy-last-error.json';
 const SKIP_SOURCE_DIR =
   /(^|\/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|fixtures|tests?|__tests__|spec)(\/|$)/;
 const SKIP_TEST_FILE =
@@ -1538,6 +1539,7 @@ function inspectBandStatus(options = {}) {
         .trim();
     }
   }
+  const lastHookError = readJsonSafe(path.join(ledgerDir, LAST_ERROR_FILE), null);
   const status = {
     brainDirs,
     conversationCount: sessions.length,
@@ -1547,6 +1549,7 @@ function inspectBandStatus(options = {}) {
     boardMode,
   };
   if (boardCompileError) status.boardCompileError = boardCompileError;
+  if (isPlainObject(lastHookError)) status.lastHookError = lastHookError;
   return status;
 }
 
@@ -1776,6 +1779,12 @@ function importAllBrains(options = {}) {
     const rowsToUpsert = targetEntries.map(({ conversationId, project, stats }) => ({ conversationId, project, stats }));
     const rowsUpdated = rowsToUpsert.length > 0 ? upsertCsvRows(ledgerDir, rowsToUpsert, { removePrefixes }) : 0;
     const htmlRes = rebuildBoardHtml(ledgerDir, ponytailDir);
+    // Only a full re-sync proves the failed hook's session is in the ledger again.
+    if (!projectFilter) {
+      try {
+        fs.rmSync(path.join(ledgerDir, LAST_ERROR_FILE), { force: true });
+      } catch {}
+    }
     return { updated: rowsUpdated, boardResult: htmlRes };
   });
   return {
@@ -1959,6 +1968,11 @@ if (require.main === module) {
           `  ledgerDir: ${status.ledgerDir} (${status.csvFiles.length} csv file(s))`,
           `  boardMode: ${status.boardMode}${status.ponytailDir ? ` (${status.ponytailDir})` : ''}`,
           ...(status.boardCompileError ? [`  boardCompileError: ${status.boardCompileError}`] : []),
+          ...(status.lastHookError
+            ? [
+                `  lastHookError: ${status.lastHookError.at || 'unknown'} ${status.lastHookError.event || 'unknown'}: ${status.lastHookError.message || ''}`,
+              ]
+            : []),
         ].join('\n') + '\n',
       );
     }
@@ -1989,11 +2003,20 @@ if (require.main === module) {
       const payload = JSON.parse(stripped || '{}');
       hookEventName = String(payload?.hookEventName || '');
       out = handleHookPayload(payload);
-    } catch {
+    } catch (err) {
       const isStop =
         hookEventName === 'Stop' ||
         /^\s*\{[\s\S]*"hookEventName"\s*:\s*"Stop"/.test(stripped);
       out = isStop ? { decision: 'allow' } : {};
+      try {
+        const message = String(err?.message || err || 'Unknown hook error')
+          .replace(/\s+/g, ' ')
+          .trim();
+        writeAtomic(
+          path.join(defaultLedgerDir(), LAST_ERROR_FILE),
+          `${JSON.stringify({ at: new Date().toISOString(), event: hookEventName.trim() || 'unknown', message })}\n`,
+        );
+      } catch {}
     }
     fs.writeSync(1, `${JSON.stringify(out)}\n`);
   };

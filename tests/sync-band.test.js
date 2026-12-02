@@ -2802,3 +2802,136 @@ test('defaultPonytailDir skips partial installs and prefers releases over pre-re
   assert.equal(preStatus.boardMode, 'ponytail');
   assert.equal(preStatus.ponytailDir, path.join(cacheBase, '1.1.0-rc.10'));
 });
+
+test('hook failures are recorded and reported by --status', t => {
+  const tmp = makeTmpDir('pw-agy-last-error-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const ponytailDir = makePonytailFixture(tmp);
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const repoDir = path.join(tmp, 'foreign-proj');
+  fs.mkdirSync(repoDir, { recursive: true });
+  spawnSync('git', ['init', repoDir], { stdio: 'ignore' });
+  fs.mkdirSync(ledgerDir, { recursive: true });
+
+  const csvPath = path.join(ledgerDir, 'foreign-proj.csv');
+  fs.writeFileSync(csvPath, 'col1,col2\nval1,val2\n', 'utf8');
+
+  const convId = 'eeeeeeee-1111-2222-3333-444444444444';
+  const tPath = path.join(brainDir, convId, '.system_generated', 'logs', 'transcript.jsonl');
+  writeJsonl(tPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Foreign header test' },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:00:05Z',
+      input_tokens: 100,
+      cache_read_tokens: 0,
+      output_tokens: 10,
+      tool_calls: [{ name: 'read_file', args: { Path: JSON.stringify(path.join(repoDir, 'index.js')) } }],
+    },
+  ]);
+
+  const env = {
+    ...process.env,
+    PONYTAIL_BAND_DIR: ledgerDir,
+    PONYTAIL_PLUGIN_DIR: ponytailDir,
+    PONYTAIL_AGY_BRAIN_DIRS: brainDir,
+    PONYTAIL_AGY_ALLOW_TEMP: '1',
+  };
+
+  // Stop hook fails on foreign header, stays fail-open, and records .agy-last-error.json.
+  const stopRes = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT], {
+    input: JSON.stringify({
+      hookEventName: 'Stop',
+      conversationId: convId,
+      workspacePaths: [repoDir],
+      transcriptPath: tPath,
+    }),
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(stopRes.error, undefined);
+  assert.equal(stopRes.status, 0, stopRes.stderr);
+  assert.deepEqual(JSON.parse(stopRes.stdout.trim()), { decision: 'allow' });
+
+  const lastErrorPath = path.join(ledgerDir, '.agy-last-error.json');
+  assert.equal(fs.existsSync(lastErrorPath), true);
+
+  // Subsequent hooks never clear .agy-last-error.json.
+  const startRes = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT], {
+    input: JSON.stringify({
+      hookEventName: 'SessionStart',
+      conversationId: convId,
+      workspacePaths: [repoDir],
+    }),
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(startRes.status, 0, startRes.stderr);
+  assert.deepEqual(JSON.parse(startRes.stdout.trim()), {});
+  assert.equal(fs.existsSync(lastErrorPath), true);
+
+  // --status --json reports lastHookError mentioning the foreign header.
+  const statusJsonRes = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT, '--status', '--json'], {
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(statusJsonRes.status, 0, statusJsonRes.stderr);
+  const statusJson = JSON.parse(statusJsonRes.stdout.trim());
+  assert.equal(statusJson.lastHookError?.event, 'Stop');
+  assert.match(statusJson.lastHookError?.at || '', /^\d{4}-\d{2}-\d{2}T/);
+  assert.match(statusJson.lastHookError?.message || '', /unexpected CSV header/i);
+
+  // Human --status prints the lastHookError line.
+  const statusHumanRes = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT, '--status'], {
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(statusHumanRes.status, 0, statusHumanRes.stderr);
+  assert.match(
+    statusHumanRes.stdout,
+    /  lastHookError: \d{4}-\d{2}-\d{2}T\S+ Stop: .*unexpected CSV header/i,
+  );
+
+  // Fixing the header and running --import removes .agy-last-error.json.
+  fs.writeFileSync(csvPath, `${CSV_HEADER}\n`, 'utf8');
+  const importRes = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT, '--import'], {
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(importRes.status, 0, importRes.stderr);
+  assert.equal(fs.existsSync(lastErrorPath), false);
+
+  const clearedJsonRes = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT, '--status', '--json'], {
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(clearedJsonRes.status, 0, clearedJsonRes.stderr);
+  assert.equal(JSON.parse(clearedJsonRes.stdout.trim()).lastHookError, undefined);
+
+  // Malformed stdin JSON records event "unknown" and stays fail-open.
+  const badJsonRes = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT], {
+    input: '{bad',
+    env,
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(badJsonRes.status, 0, badJsonRes.stderr);
+  assert.deepEqual(JSON.parse(badJsonRes.stdout.trim()), {});
+  const badStatus = inspectBandStatus({ brainDirs: [brainDir], ledgerDir, ponytailDir });
+  assert.equal(badStatus.lastHookError?.event, 'unknown');
+  assert.ok(typeof badStatus.lastHookError?.message === 'string' && badStatus.lastHookError.message.length > 0);
+
+  // Non-object .agy-last-error.json is ignored by inspectBandStatus.
+  fs.writeFileSync(lastErrorPath, '[]', 'utf8');
+  assert.equal(inspectBandStatus({ brainDirs: [brainDir], ledgerDir, ponytailDir }).lastHookError, undefined);
+});
