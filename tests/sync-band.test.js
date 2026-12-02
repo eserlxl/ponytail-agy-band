@@ -2115,6 +2115,52 @@ test('importAllBrains and CLI --import prune vanished cache entries per brain di
   assert.ok(fs.readFileSync(path.join(ledgerDir, 'beta.csv'), 'utf8').includes(idBeta.slice(0, 8)));
 });
 
+test('importAllBrains keeps cache and metadata when a brain dir cannot be read', t => {
+  const tmp = makeTmpDir('pw-agy-unreadable-brain-');
+  const prevBrainEnv = process.env.PONYTAIL_AGY_BRAIN_DIRS;
+  t.after(() => {
+    if (prevBrainEnv === undefined) delete process.env.PONYTAIL_AGY_BRAIN_DIRS;
+    else process.env.PONYTAIL_AGY_BRAIN_DIRS = prevBrainEnv;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const ponytailDir = makePonytailFixture(tmp);
+  const id = 'aaaa1111-1111-1111-1111-111111111111';
+  const transcriptPath = path.join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
+  writeJsonl(transcriptPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Keep this session' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:05Z', input_tokens: 100, output_tokens: 10 },
+  ]);
+  process.env.PONYTAIL_AGY_BRAIN_DIRS = brainDir;
+  const options = { ledgerDir, ponytailDir };
+  importAllBrains(options);
+
+  const cachePath = path.join(ledgerDir, '.agy-import-cache.json');
+  const readCacheEntry = () => JSON.parse(fs.readFileSync(cachePath, 'utf8')).entries[id];
+  const cacheEntry = readCacheEntry();
+  assert.equal(cacheEntry?.transcriptPath, transcriptPath);
+
+  const sessionsPath = path.join(ledgerDir, '.agy-sessions.json');
+  const meta = { cwd: tmp, customLabel: 'Keep this label', updatedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 };
+  fs.writeFileSync(sessionsPath, JSON.stringify({ [id]: meta }), 'utf8');
+
+  const readdirSync = fs.readdirSync;
+  try {
+    fs.readdirSync = (dir, ...args) => {
+      if (dir === brainDir) throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+      return readdirSync(dir, ...args);
+    };
+    importAllBrains(options);
+  } finally {
+    fs.readdirSync = readdirSync;
+  }
+
+  assert.deepEqual(readCacheEntry(), cacheEntry);
+  assert.deepEqual(JSON.parse(fs.readFileSync(sessionsPath, 'utf8'))[id], meta);
+});
+
 test('importAllBrains prunes expired absent-transcript .agy-sessions.json entries while preserving active, fresh, and scoped metadata', t => {
   const tmp = makeTmpDir('pw-agy-session-ttl-');
   const prevBrainEnv = process.env.PONYTAIL_AGY_BRAIN_DIRS;

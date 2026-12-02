@@ -1467,13 +1467,14 @@ function collectDescendants(rootId, getChildren) {
 }
 
 /** Discover deduplicated Antigravity session transcripts across brain directories without mutating disk state. */
-function collectBrainSessions(brainDirs = defaultBrainDirs()) {
+function collectBrainSessions(brainDirs = defaultBrainDirs(), unreadableDirs) {
   const sessions = new Map();
   for (const brainDir of brainDirs) {
     let ids = [];
     try {
       ids = fs.readdirSync(brainDir);
-    } catch {
+    } catch (err) {
+      if (err?.code !== 'ENOENT') unreadableDirs?.add(path.resolve(brainDir));
       continue;
     }
     for (const id of ids) {
@@ -1584,13 +1585,17 @@ function importAllBrains(options = {}) {
   const prevCacheEntries = hasValidImportCache ? rawImportCache.entries : {};
   const nextCacheEntries = {};
   let cacheDirty = !fs.existsSync(importCachePath) || !hasValidImportCache;
-  const sessions = new Map(collectBrainSessions(brainDirs).map(s => [s.id, s]));
+  const unreadableDirs = new Set();
+  const sessions = new Map(collectBrainSessions(brainDirs, unreadableDirs).map(s => [s.id, s]));
   const hasExplicitBrainDirs = Array.isArray(options.brainDirs);
   const resolvedBrainDirs = brainDirs.map(bd => path.resolve(bd));
   const shouldPruneCacheEntry = (id, entry) => {
     if (projectFilter || sessions.has(id)) return false;
     const tp = entry && typeof entry.transcriptPath === 'string' ? entry.transcriptPath : '';
     if (!tp) return false;
+    for (const dir of unreadableDirs) {
+      if (isPathInsideDir(tp, dir)) return false;
+    }
     if (resolvedBrainDirs.some(bd => isPathInsideDir(tp, bd))) return true;
     return !hasExplicitBrainDirs && force && !fs.existsSync(tp);
   };
@@ -1753,7 +1758,7 @@ function importAllBrains(options = {}) {
         JSON.stringify({ version: 1, pluginVersion: PLUGIN_VERSION, entries: { ...baseEntries, ...nextCacheEntries } }),
       );
     }
-    if (!projectFilter && !hasExplicitBrainDirs && fs.existsSync(metaCachePath)) {
+    if (!projectFilter && !hasExplicitBrainDirs && unreadableDirs.size === 0 && fs.existsSync(metaCachePath)) {
       const latestMeta = readJsonSafe(metaCachePath, undefined);
       if (isPlainObject(latestMeta)) {
         const ttlMs = Number.isFinite(options.sessionMetaTtlMs) && options.sessionMetaTtlMs > 0
