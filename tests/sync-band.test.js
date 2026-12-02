@@ -2330,3 +2330,20 @@ test('manifest versions stay in lockstep and scripts/bump-version.sh handles bum
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// GitHub CI is not the gate, so the repo-hygiene checks live in the local suite.
+test('tracked JSON manifests parse and tracked files carry no user home paths', t => {
+  for (const f of ['plugin.json', 'hooks.json', 'package.json']) {
+    assert.doesNotThrow(() => JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, f), 'utf8')), `${f} must be valid JSON`);
+  }
+  const ls = spawnSync('git', ['ls-files', '-z'], { cwd: PLUGIN_ROOT, encoding: 'utf8' });
+  if (ls.status !== 0) {
+    t.skip('not a git checkout');
+    return;
+  }
+  // Built from a string so this test file does not match itself.
+  const homePath = new RegExp('/(?:home|Users)/[A-Za-z0-9._-]+/');
+  const offenders = ls.stdout.split('\0').filter(Boolean)
+    .filter(f => homePath.test(fs.readFileSync(path.join(PLUGIN_ROOT, f), 'utf8')));
+  assert.deepEqual(offenders, [], 'hardcoded user home paths in tracked files');
+});
