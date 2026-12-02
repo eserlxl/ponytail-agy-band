@@ -475,6 +475,86 @@ test('upsertCsvRows aborts on an unreadable ledger', t => {
   assert.ok(freshLines[1].includes(',demo,Add retry guard,'));
 });
 
+test('upsertCsvRows refuses a ledger with a foreign header', t => {
+  const tmp = makeTmpDir('pw-agy-foreign-header-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const ledgerDir = path.join(tmp, 'band');
+  fs.mkdirSync(ledgerDir, { recursive: true });
+
+  const targetFile = path.join(ledgerDir, 'shop.csv');
+  const claudeRow =
+    'cc123456-1700000000000,2026-11-14 09:00,shop,Refactor billing,2.50,4,12.0,900000,12000,75,3,1,0,10 passed,full,claude-opus-5-5';
+  fs.writeFileSync(targetFile, `${CSV_HEADER}\n${claudeRow}\n`, 'utf8');
+
+  const foreignFile = path.join(ledgerDir, 'foreign.csv');
+  const foreignHeader = `${CSV_HEADER},extra_col`;
+  const foreignRow =
+    'dd654321-1700000000000,2026-11-14 09:30,foreign,Upstream row,1.00,2,5.0,100000,2000,50,1,1,0,4 passed,full,claude-opus-5-5,meta';
+  fs.writeFileSync(foreignFile, `${foreignHeader}\n${foreignRow}\n`, 'utf8');
+  const originalForeignBytes = fs.readFileSync(foreignFile);
+
+  const stats = {
+    startedMs: Date.parse('2026-11-15T10:00:00Z'),
+    project: 'shop',
+    name: 'Add header guard',
+    costUsd: 1.25,
+    turns: 3,
+    agentMs: 300_000,
+    tokensTotal: 450_000,
+    tokensOutput: 9_000,
+    tests: '12 passed',
+    level: 'full',
+    model: 'Agy · Orchestrator (Carbon)',
+  };
+
+  // A foreign-header sibling is never rewritten, even when it holds a row of the moved session,
+  // and it does not block the target ledger update.
+  const movedRow =
+    'abcdef12-1700000000000,2026-11-14 09:45,foreign,Moved session,1.00,2,5.0,100000,2000,50,1,1,0,4 passed,full,Agy,meta';
+  fs.appendFileSync(foreignFile, `${movedRow}\n`, 'utf8');
+  const foreignWithMovedBytes = fs.readFileSync(foreignFile);
+  upsertCsvRows(ledgerDir, [
+    { conversationId: 'abcdef12-0000-1111-2222-333344445555', project: 'shop', stats },
+  ]);
+  assert.deepEqual(fs.readFileSync(foreignFile), foreignWithMovedBytes);
+  const targetLines = fs.readFileSync(targetFile, 'utf8').trim().split('\n');
+  assert.equal(targetLines[0], CSV_HEADER);
+  assert.ok(targetLines.includes(claudeRow));
+  assert.ok(targetLines.some(line => line.startsWith('abcdef12-')));
+
+  // A foreign-header target is refused and left byte-identical.
+  fs.writeFileSync(targetFile, originalForeignBytes);
+  assert.throws(
+    () =>
+      upsertCsvRows(ledgerDir, [
+        { conversationId: 'abcdef12-0000-1111-2222-333344445555', project: 'shop', stats },
+      ]),
+    err => err instanceof Error && err.code === 'EFOREIGNHEADER' && err.message.includes('shop.csv'),
+  );
+  assert.deepEqual(fs.readFileSync(targetFile), originalForeignBytes);
+
+  // Also refuse a target ledger whose header reorders columns so `key` is not first.
+  const reorderedDir = path.join(tmp, 'band-reordered');
+  fs.mkdirSync(reorderedDir, { recursive: true });
+  const reorderedFile = path.join(reorderedDir, 'shop.csv');
+  const headerCols = CSV_HEADER.split(',');
+  const reorderedHeader = [headerCols[1], headerCols[0], ...headerCols.slice(2)].join(',');
+  const reorderedRow =
+    '2026-11-14 09:00,cc123456-1700000000000,shop,Refactor billing,2.50,4,12.0,900000,12000,75,3,1,0,10 passed,full,claude-opus-5-5';
+  fs.writeFileSync(reorderedFile, `${reorderedHeader}\n${reorderedRow}\n`, 'utf8');
+  const originalReorderedBytes = fs.readFileSync(reorderedFile);
+
+  assert.throws(
+    () =>
+      upsertCsvRows(reorderedDir, [
+        { conversationId: 'abcdef12-0000-1111-2222-333344445555', project: 'shop', stats },
+      ]),
+    err => err instanceof Error && err.message.includes('shop.csv'),
+  );
+  assert.deepEqual(fs.readFileSync(reorderedFile), originalReorderedBytes);
+});
+
 test('SessionStart, Stop hooks, and importAllBrains end-to-end flow', t => {
   const tmp = makeTmpDir('pw-agy-hook-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

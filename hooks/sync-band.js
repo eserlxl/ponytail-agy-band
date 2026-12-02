@@ -1105,17 +1105,73 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
       targetFileByPrefix.set(`${entry.conversationId.slice(0, 8)}-`, file);
     }
 
-    let updated = 0;
     const processedFiles = new Set();
-    for (const [file, items] of byFile) {
+    for (const file of byFile.keys()) {
       processedFiles.add(path.resolve(file));
+    }
+
+    const readAndValidateLedger = (filePath, allowMissing) => {
       let existing = '';
       try {
-        existing = fs.readFileSync(file, 'utf8');
+        existing = fs.readFileSync(filePath, 'utf8');
       } catch (err) {
-        if (err && err.code !== 'ENOENT') throw err;
+        if (allowMissing && err && err.code === 'ENOENT') {
+          return { existing: '', rows: [] };
+        }
+        throw err;
       }
-      const existingRows = parseCsvLocal(existing).filter((cols, idx) => !(idx === 0 && cols[0] === 'key'));
+      const parsed = parseCsvLocal(existing);
+      const headerOk = parsed.length > 0 ? parsed[0].map(csvField).join(',') === CSV_HEADER : existing.trim().length === 0;
+      if (!headerOk) {
+        const err = new Error(`Refusing to rewrite ledger with unexpected CSV header: ${filePath}`);
+        err.code = 'EFOREIGNHEADER';
+        throw err;
+      }
+      return { existing, rows: parsed.slice(1) };
+    };
+
+    const dropPrefixesForSibling = siblingResolved => {
+      const dropHere = new Set();
+      for (const [pref, destFile] of targetFileByPrefix) {
+        if (path.resolve(destFile) !== siblingResolved) dropHere.add(pref);
+      }
+      if (!processedFiles.has(siblingResolved)) {
+        for (const rp of removeSet) dropHere.add(rp);
+      }
+      return dropHere;
+    };
+
+    // Validate every CSV this call will touch before performing any write.
+    const targetReads = new Map();
+    for (const file of byFile.keys()) {
+      targetReads.set(file, readAndValidateLedger(file, true));
+    }
+
+    const siblingReads = new Map();
+    // A sibling with a foreign header is left untouched rather than blocking the target write.
+    const foreignSiblings = new Set();
+    if ((targetFileByPrefix.size > 0 || removeSet.size > 0) && fs.existsSync(ledgerDir)) {
+      let csvFiles = [];
+      try {
+        csvFiles = fs.readdirSync(ledgerDir).filter(f => f.endsWith('.csv'));
+      } catch {}
+      for (const fname of csvFiles) {
+        const siblingPath = path.join(ledgerDir, fname);
+        const siblingResolved = path.resolve(siblingPath);
+        if (processedFiles.has(siblingResolved)) continue;
+        if (dropPrefixesForSibling(siblingResolved).size === 0) continue;
+        try {
+          siblingReads.set(siblingResolved, readAndValidateLedger(siblingPath, false));
+        } catch (err) {
+          if (err.code !== 'EFOREIGNHEADER') throw err;
+          foreignSiblings.add(siblingResolved);
+        }
+      }
+    }
+
+    let updated = 0;
+    for (const [file, items] of byFile) {
+      const { existing, rows: existingRows } = targetReads.get(file);
       const prefixes = new Set(items.map(it => `${it.conversationId.slice(0, 8)}-`));
       const priorByPrefix = new Map();
       const keptLines = [];
@@ -1154,16 +1210,13 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
       for (const fname of csvFiles) {
         const siblingPath = path.join(ledgerDir, fname);
         const siblingResolved = path.resolve(siblingPath);
-        const dropHere = new Set();
-        for (const [pref, destFile] of targetFileByPrefix) {
-          if (path.resolve(destFile) !== siblingResolved) dropHere.add(pref);
-        }
-        if (!processedFiles.has(siblingResolved)) {
-          for (const rp of removeSet) dropHere.add(rp);
-        }
+        if (foreignSiblings.has(siblingResolved)) continue;
+        const dropHere = dropPrefixesForSibling(siblingResolved);
         if (dropHere.size === 0) continue;
-        const existing = fs.readFileSync(siblingPath, 'utf8');
-        const rows = parseCsvLocal(existing).filter((cols, idx) => !(idx === 0 && cols[0] === 'key'));
+        const { rows } =
+          !processedFiles.has(siblingResolved) && siblingReads.has(siblingResolved)
+            ? siblingReads.get(siblingResolved)
+            : readAndValidateLedger(siblingPath, false);
         const kept = rows.filter(cols => !dropHere.has(keyPrefix(cols[0])));
         if (kept.length !== rows.length) {
           if (kept.length === 0) {
