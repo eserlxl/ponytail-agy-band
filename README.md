@@ -67,6 +67,7 @@ Every hook run and `--import` rewrites files under the ledger directory (`$PONYT
 - Every other `*.csv` in that directory: rows of a session that resolved to another project, or of a child conversation rolled up into its parent, are **deleted**, and a CSV left with no rows is **removed** (typically the `antigravity.csv` fallback).
 - `board.html`: regenerated after each `Stop` hook that parses a transcript, and on `--import`.
 - `.agy-sessions.json`, `.agy-import-cache.json`, `.agy-band.lock`: plugin state; an unfiltered `--import` prunes sessions that no longer exist on disk.
+- `.agy-last-error.json`: the last failed hook's time, event and message, shown by `--status`; removed by an unfiltered `--import` over the default brain directories.
 
 Back up the ledger directory before a first `--import` if its CSVs matter to you. `--status` reads without writing.
 
