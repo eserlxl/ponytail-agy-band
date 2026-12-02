@@ -853,7 +853,7 @@ test('rebuildBoardHtml falls back cleanly when Ponytail is not installed (standa
   upsertCsvRows(ledgerDir, [{ conversationId: '22222222-0000-0000-0000-000000000002', project: 'beta', stats: secondStats }]);
 
   const fallbackRes = rebuildBoardHtml(ledgerDir, missingPonytail);
-  assert.equal(fallbackRes.renderer, 'fallback');
+  assert.equal(fallbackRes.renderer, 'standalone');
   assert.equal(fallbackRes.totalTasks, 2);
   const updatedHtml = fs.readFileSync(fallbackRes.boardFile, 'utf8');
   const updatedPayload = JSON.parse(updatedHtml.match(/<script type="application\/json" id="board-data">([\s\S]*?)<\/script>/)[1]);
@@ -862,6 +862,71 @@ test('rebuildBoardHtml falls back cleanly when Ponytail is not installed (standa
     updatedPayload.tasks.map(task => task.name).sort(),
     ['Fix $& $$ and $1 fallback task', 'Initial standalone task'],
   );
+});
+
+test('rebuildBoardHtml regenerates a stale standalone board but keeps a Ponytail page', t => {
+  const tmp = makeTmpDir('pw-agy-board-regen-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const ledgerDir = path.join(tmp, 'band');
+  const missingPonytail = path.join(tmp, 'missing-ponytail');
+  const boardFile = path.join(ledgerDir, 'board.html');
+
+  upsertCsvRows(ledgerDir, [
+    {
+      conversationId: '11111111-0000-0000-0000-000000000001',
+      project: 'alpha',
+      stats: {
+        startedMs: Date.parse('2026-11-15T09:00:00Z'),
+        project: 'alpha',
+        name: 'Current board task',
+        costUsd: 0.5,
+        turns: 2,
+        agentMs: 60_000,
+        tokensTotal: 100_000,
+        tokensOutput: 2_000,
+        tests: '4 passed',
+        level: 'full',
+        model: 'Agy',
+      },
+    },
+  ]);
+
+  fs.writeFileSync(
+    boardFile,
+    '<!doctype html><html><head><title>OLD-TEMPLATE</title></head><body>' +
+      '<span class="meta" id="board-summary"></span>' +
+      '<script type="application/json" id="board-data">{"now":0,"tasks":[]}</script>' +
+      '</body></html>',
+    'utf8',
+  );
+
+  const regenRes = rebuildBoardHtml(ledgerDir, missingPonytail);
+  assert.equal(regenRes.renderer, 'standalone');
+  assert.equal(regenRes.totalTasks, 1);
+  const regenHtml = fs.readFileSync(boardFile, 'utf8');
+  assert.equal(regenHtml.includes('OLD-TEMPLATE'), false);
+  assert.ok(regenHtml.includes('id="board-summary"'));
+  const regenPayload = JSON.parse(regenHtml.match(/<script type="application\/json" id="board-data">([\s\S]*?)<\/script>/)[1]);
+  assert.equal(regenPayload.tasks.length, 1);
+  assert.equal(regenPayload.tasks[0].name, 'Current board task');
+
+  fs.writeFileSync(
+    boardFile,
+    '<!doctype html><html><head><title>PONYTAIL-TEMPLATE</title></head><body>' +
+      '<script type="application/json" id="board-data">{"now":0,"tasks":[]}</script>' +
+      '</body></html>',
+    'utf8',
+  );
+
+  const fallbackRes = rebuildBoardHtml(ledgerDir, missingPonytail);
+  assert.equal(fallbackRes.renderer, 'fallback');
+  assert.equal(fallbackRes.totalTasks, 1);
+  const fallbackHtml = fs.readFileSync(boardFile, 'utf8');
+  assert.ok(fallbackHtml.includes('<title>PONYTAIL-TEMPLATE</title>'));
+  const fallbackPayload = JSON.parse(fallbackHtml.match(/<script type="application\/json" id="board-data">([\s\S]*?)<\/script>/)[1]);
+  assert.equal(fallbackPayload.tasks.length, 1);
+  assert.equal(fallbackPayload.tasks[0].name, 'Current board task');
 });
 
 test('withLedgerLock serializes parallel writers and cleans stale lockfiles', async t => {
@@ -2097,7 +2162,7 @@ test('inspectBandStatus, rebuildBoardHtml, and secondary parser/env branches han
   assert.equal(standaloneBuild.renderer, 'standalone');
   assert.ok(fs.existsSync(standaloneBuild.boardFile));
   const fallbackBuild = rebuildBoardHtml(rebuildLedgerDir, brokenPonytailDir);
-  assert.equal(fallbackBuild.renderer, 'fallback');
+  assert.equal(fallbackBuild.renderer, 'standalone');
 
   // 2. Argon/carbon/hydrogen tariffs & board model formatting.
   assert.equal(formatBoardModel('gemini-4-argon'), 'Agy · Gemini 4 Argon');
