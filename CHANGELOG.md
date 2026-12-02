@@ -4,6 +4,10 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- `README.md` trimmed to a landing page with a Quick start, a "What it writes" safety section and a Documentation table; the metrics, configuration and troubleshooting sections moved to `docs/metrics.md`, `docs/configuration.md` and `docs/troubleshooting.md`.
+- The JSON manifest and hardcoded home-path checks moved from the GitHub workflow into `npm test`.
+
 ## [0.2.0] - 2026-11-16
 
 ### Added

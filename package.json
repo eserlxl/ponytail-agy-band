@@ -35,6 +35,7 @@
   },
   "files": [
     "assets/",
+    "docs/",
     "hooks/",
     "skills/",
     "hooks.json",
