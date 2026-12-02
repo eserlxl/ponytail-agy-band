@@ -406,6 +406,44 @@ test('upsertCsvRows preserves Claude Code rows, deduplicates agy rows, cleans an
   assert.equal(modelNameFn('Agy · Orchestrator (Carbon)'), 'Agy · Orchestrator (Carbon)');
 });
 
+test('writeAtomic keeps the mode of the file it replaces', { skip: process.platform === 'win32' }, t => {
+  const ledgerDir = makeTmpDir('pw-agy-ledger-mode-');
+  t.after(() => fs.rmSync(ledgerDir, { recursive: true, force: true }));
+  const ledgerFile = path.join(ledgerDir, 'shop.csv');
+  const stats = {
+    startedMs: Date.parse('2026-11-15T10:00:00Z'),
+    project: 'shop',
+    name: 'Add checkout validation',
+    costUsd: null,
+    turns: 1,
+    agentMs: 1000,
+    tokensTotal: 20,
+    tokensOutput: 2,
+    tests: 'not run',
+    level: 'full',
+    model: 'Agy',
+  };
+
+  const oldUmask = process.umask(0o022);
+  try {
+    upsertCsvRows(ledgerDir, [{ conversationId: 'abcdef12', project: 'shop', stats }]);
+    assert.equal(fs.statSync(ledgerFile).mode & 0o777, 0o644);
+
+    fs.chmodSync(ledgerFile, 0o600);
+    const originalCsv = fs.readFileSync(ledgerFile, 'utf8');
+    upsertCsvRows(ledgerDir, [
+      { conversationId: 'fedcba98', project: 'shop', stats: { ...stats, name: 'Add payment retry' } },
+    ]);
+
+    const updatedCsv = fs.readFileSync(ledgerFile, 'utf8');
+    assert.notEqual(updatedCsv, originalCsv);
+    assert.match(updatedCsv, /Add payment retry/);
+    assert.equal(fs.statSync(ledgerFile).mode & 0o777, 0o600);
+  } finally {
+    process.umask(oldUmask);
+  }
+});
+
 test('upsertCsvRows aborts on an unreadable ledger', t => {
   const tmp = makeTmpDir('pw-agy-unreadable-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

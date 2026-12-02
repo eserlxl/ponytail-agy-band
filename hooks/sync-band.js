@@ -200,9 +200,17 @@ function sweepStaleTempFiles(dir, staleMs = LOCK_STALE_MS) {
 
 function writeAtomic(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  let st;
+  try {
+    st = fs.statSync(filePath);
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  const mode = st ? st.mode & 0o777 : 0o666;
   const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}.${++atomicSeq}`;
   try {
-    fs.writeFileSync(tmp, content, 'utf8');
+    fs.writeFileSync(tmp, content, { encoding: 'utf8', mode });
+    if (st) fs.chmodSync(tmp, mode);
     fs.renameSync(tmp, filePath);
   } catch (err) {
     try {
