@@ -440,6 +440,15 @@ test('writeAtomic keeps the mode of the file it replaces', { skip: process.platf
     assert.notEqual(updatedCsv, originalCsv);
     assert.match(updatedCsv, /Add payment retry/);
     assert.equal(fs.statSync(ledgerFile).mode & 0o777, 0o600);
+
+    process.umask(0o077);
+    fs.chmodSync(ledgerFile, 0o640);
+    upsertCsvRows(ledgerDir, [
+      { conversationId: '1234abcd', project: 'shop', stats: { ...stats, name: 'Add refund validation' } },
+    ]);
+
+    assert.match(fs.readFileSync(ledgerFile, 'utf8'), /Add refund validation/);
+    assert.equal(fs.statSync(ledgerFile).mode & 0o777, 0o640);
   } finally {
     process.umask(oldUmask);
   }
