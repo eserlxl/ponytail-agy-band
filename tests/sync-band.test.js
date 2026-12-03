@@ -2099,6 +2099,52 @@ test('importAllBrains imports children of a parent with no answered turn', t => 
   assert.equal(fs.readFileSync(csvPath, 'utf8'), csv);
 });
 
+test('a promoted child transcript is read once', t => {
+  const tmp = makeTmpDir('pw-agy-promoted-child-read-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const parentId = '11111111-1111-1111-1111-111111111111';
+  const childId = '22222222-2222-2222-2222-222222222222';
+  const parentPath = path.join(brainDir, parentId, '.system_generated', 'logs', 'transcript.jsonl');
+  const childPath = path.join(brainDir, childId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  writeJsonl(parentPath, [
+    { step_index: 0, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:00Z', tool_calls: [{ name: 'invoke_subagent', args: {} }] },
+    { step_index: 1, source: 'MODEL', type: 'GENERIC', created_at: '2026-11-15T10:00:01Z', content: `Spawned subagent conversationId="${childId}"` },
+  ]);
+  writeJsonl(childPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:02Z', content: 'Child task' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:03Z', input_tokens: 500, output_tokens: 50 },
+  ]);
+
+  const opens = new Map();
+  const origOpenSync = fs.openSync;
+  fs.openSync = function (p, ...args) {
+    if (String(p).endsWith('.jsonl')) {
+      const key = path.resolve(String(p));
+      opens.set(key, (opens.get(key) || 0) + 1);
+    }
+    return origOpenSync.call(this, p, ...args);
+  };
+  let result;
+  try {
+    result = importAllBrains({ brainDirs: [brainDir], ledgerDir, ponytailDir: tmp, allowTempWorkspaces: true });
+  } finally {
+    fs.openSync = origOpenSync;
+  }
+
+  assert.equal(result.sessionsFound, 1);
+  assert.deepEqual(
+    [parentPath, childPath].map(file => opens.get(path.resolve(file))),
+    [1, 1],
+    'each transcript should be opened once',
+  );
+  const rows = fs.readFileSync(path.join(ledgerDir, 'antigravity.csv'), 'utf8').trimEnd().split('\n');
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].split(',')[0], `${childId.slice(0, 8)}-${Date.parse('2026-11-15T10:00:02Z')}`);
+});
+
 test('importAllBrains caches unchanged transcripts across runs, invalidates on child edits, and supports --force', t => {
   const tmp = makeTmpDir('pw-agy-import-cache-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

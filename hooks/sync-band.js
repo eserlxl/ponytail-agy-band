@@ -1918,11 +1918,12 @@ function importAllBrains(options = {}) {
       cacheDirty = true;
     }
     recordCache.delete(path.resolve(info.transcriptPath));
-    for (const childPath of childPaths) recordCache.delete(path.resolve(childPath));
     if (!stats) {
+      // Promoted children parse next, so keep their cached records until then.
       for (const cid of parentToChildren.get(id) || []) rootsToImport.push(cid);
       continue;
     }
+    for (const childPath of childPaths) recordCache.delete(path.resolve(childPath));
     entries.push({ conversationId: id, project: stats.project, stats, fromCache, descendantIds });
   }
 
