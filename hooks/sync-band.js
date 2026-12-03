@@ -870,7 +870,7 @@ function discoverChildIds(transcriptPath, selfId, recordCache) {
     const brainDir = path.dirname(path.dirname(path.dirname(path.dirname(transcriptPath))));
     for (const cid of selfInfo.messageIds) {
       if (children.has(cid)) continue;
-      const targetPath = resolveBestTranscriptPath(path.join(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl'));
+      const targetPath = sessionTranscriptPath(brainDir, cid);
       if (!targetPath) continue;
       const targetInfo = collectChildCandidates(targetPath, cid, recordCache);
       if (!isReverseParentTarget(selfId, selfInfo.startedMs, cid, targetInfo)) {
@@ -1209,8 +1209,12 @@ function csvField(v) {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+function rowPrefix(id) {
+  return `${id.slice(0, 8)}-`;
+}
+
 function formatCsvRow(conversationId, stats) {
-  const key = `${conversationId.slice(0, 8)}-${stats.startedMs}`;
+  const key = `${rowPrefix(conversationId)}${stats.startedMs}`;
   const cols = [
     key,
     formatStamp(stats.startedMs),
@@ -1305,7 +1309,7 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
       const file = path.join(ledgerDir, `${entry.project.replace(/[^\w.-]/g, '_')}.csv`);
       if (!byFile.has(file)) byFile.set(file, []);
       byFile.get(file).push(entry);
-      targetFileByPrefix.set(`${entry.conversationId.slice(0, 8)}-`, file);
+      targetFileByPrefix.set(rowPrefix(entry.conversationId), file);
     }
 
     const processedFiles = new Set();
@@ -1375,7 +1379,7 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
     let updated = 0;
     for (const [file, items] of byFile) {
       const { existing, rows: existingRows } = targetReads.get(file);
-      const prefixes = new Set(items.map(it => `${it.conversationId.slice(0, 8)}-`));
+      const prefixes = new Set(items.map(it => rowPrefix(it.conversationId)));
       const priorByPrefix = new Map();
       const keptLines = [];
       for (const cols of existingRows) {
@@ -1390,7 +1394,7 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
       }
       const newLines = [];
       for (const it of items) {
-        const pref = `${it.conversationId.slice(0, 8)}-`;
+        const pref = rowPrefix(it.conversationId);
         const line = formatCsvRow(it.conversationId, it.stats);
         newLines.push(line);
         const prev = priorByPrefix.get(pref);
@@ -1608,6 +1612,10 @@ function resolveBestTranscriptPath(candidatePath) {
   return fs.existsSync(candidatePath) ? candidatePath : null;
 }
 
+function sessionTranscriptPath(brainDir, id) {
+  return resolveBestTranscriptPath(path.join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl'));
+}
+
 function collectDescendants(rootId, getChildren) {
   const out = [];
   const seen = new Set([rootId]);
@@ -1636,10 +1644,7 @@ function collectBrainSessions(brainDirs = defaultBrainDirs(), unreadableDirs) {
       continue;
     }
     for (const id of ids) {
-      const logsDir = path.join(brainDir, id, '.system_generated', 'logs');
-      const full = path.join(logsDir, 'transcript_full.jsonl');
-      const compact = path.join(logsDir, 'transcript.jsonl');
-      const transcriptPath = fs.existsSync(full) ? full : fs.existsSync(compact) ? compact : null;
+      const transcriptPath = sessionTranscriptPath(brainDir, id);
       if (!transcriptPath) continue;
       let st;
       try {
@@ -1911,13 +1916,13 @@ function importAllBrains(options = {}) {
     : entries;
   const found = targetEntries.length;
   const cachedSessions = targetEntries.filter(e => e.fromCache).length;
-  const rootPrefixes = new Set(entries.map(e => `${e.conversationId.slice(0, 8)}-`));
+  const rootPrefixes = new Set(entries.map(e => rowPrefix(e.conversationId)));
   const removePrefixes = new Set();
   const rolledIntoById = new Map();
   for (const e of targetEntries) {
     const rootBrainDir = path.resolve(sessions.get(e.conversationId).brainDir);
     for (const cid of e.descendantIds) {
-      const cp = `${cid.slice(0, 8)}-`;
+      const cp = rowPrefix(cid);
       if (!rootPrefixes.has(cp)) removePrefixes.add(cp);
       // shortcut: Stop only looks for the parent transcript in the child's brain directory.
       if (path.resolve(sessions.get(cid).brainDir) === rootBrainDir) {
@@ -2055,9 +2060,8 @@ function handleHookPayload(payload, options = {}) {
         if (!parentId || seenAncestors.has(parentId) || /[/\\]/.test(parentId) || parentId === '.' || parentId === '..') {
           break;
         }
-        const parentCandidate = path.join(brainDir, parentId, '.system_generated', 'logs', 'transcript.jsonl');
-        if (!isPathInsideDir(parentCandidate, brainDir)) break;
-        const parentPath = resolveBestTranscriptPath(parentCandidate);
+        if (!isPathInsideDir(path.join(brainDir, parentId), brainDir)) break;
+        const parentPath = sessionTranscriptPath(brainDir, parentId);
         if (!parentPath) break;
         seenAncestors.add(parentId);
         targetId = parentId;
@@ -2069,13 +2073,13 @@ function handleHookPayload(payload, options = {}) {
       const descendantIds = collectDescendants(targetId, pid => {
         const p = pid === targetId
           ? targetPath
-          : resolveBestTranscriptPath(path.join(brainDir, pid, '.system_generated', 'logs', 'transcript.jsonl'));
+          : sessionTranscriptPath(brainDir, pid);
         return p ? discoverChildIds(p, pid, recordCache) : [];
       });
       const rolledChildren = descendantIds
         .map(cid => ({
           id: cid,
-          path: resolveBestTranscriptPath(path.join(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl')),
+          path: sessionTranscriptPath(brainDir, cid),
         }))
         .filter(c => Boolean(c.path));
       const childPaths = rolledChildren.map(c => c.path);
@@ -2085,9 +2089,9 @@ function handleHookPayload(payload, options = {}) {
         recordCache,
       });
       if (stats) {
-        const selfPrefix = `${targetId.slice(0, 8)}-`;
+        const selfPrefix = rowPrefix(targetId);
         const removePrefixes = rolledChildren
-          .map(c => `${c.id.slice(0, 8)}-`)
+          .map(c => rowPrefix(c.id))
           .filter(pref => pref !== selfPrefix);
         withLedgerLock(ledgerDir, () => {
           let metaToWrite = null;
