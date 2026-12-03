@@ -2092,17 +2092,39 @@ function importAllBrains(options = {}) {
   const found = targetEntries.length;
   const cachedSessions = targetEntries.filter(e => e.fromCache).length;
   const rootPrefixes = new Set(entries.map(e => rowPrefix(e.conversationId)));
-  const removePrefixes = new Set();
-  const rolledIntoById = new Map();
-  for (const e of targetEntries) {
-    for (const cid of e.descendantIds) {
-      const cp = rowPrefix(cid);
-      if (!rootPrefixes.has(cp)) removePrefixes.add(cp);
-      rolledIntoById.set(cid, e.conversationId);
+  // True when a transcript no longer matches the size/mtime it was parsed (or cache-validated) against.
+  const transcriptChanged = sid => {
+    const info = sessions.get(sid);
+    try {
+      const st = fs.statSync(info.transcriptPath);
+      return st.size !== info.size || st.mtimeMs !== info.mtimeMs;
+    } catch {
+      return true;
     }
-  }
+  };
 
-  const { updated, boardResult } = withLedgerLock(ledgerDir, () => {
+  const { updated, boardResult, staleSkipped } = withLedgerLock(ledgerDir, () => {
+    // Parsing ran outside the lock, so a concurrent Stop may already have written a newer row for a
+    // transcript that grew since. Drop such entries with their roll-up and cache contributions rather
+    // than overwrite that row with older stats; a write landing after this re-check still races.
+    const freshEntries = [];
+    for (const e of targetEntries) {
+      const treeIds = [e.conversationId, ...e.descendantIds];
+      if (treeIds.some(transcriptChanged)) {
+        for (const sid of treeIds) delete nextCacheEntries[sid];
+        continue;
+      }
+      freshEntries.push(e);
+    }
+    const removePrefixes = new Set();
+    const rolledIntoById = new Map();
+    for (const e of freshEntries) {
+      for (const cid of e.descendantIds) {
+        const cp = rowPrefix(cid);
+        if (!rootPrefixes.has(cp)) removePrefixes.add(cp);
+        rolledIntoById.set(cid, e.conversationId);
+      }
+    }
     const shouldPruneMeta =
       !projectFilter && !hasExplicitBrainDirs && unreadableDirs.size === 0 && skippedTranscripts.size === 0;
     let metaToWrite = null;
@@ -2145,7 +2167,7 @@ function importAllBrains(options = {}) {
         JSON.stringify({ version: 1, pluginVersion: PLUGIN_VERSION, entries: { ...baseEntries, ...nextCacheEntries } }),
       );
     }
-    const rowsToUpsert = targetEntries.map(({ conversationId, project, stats }) => ({ conversationId, project, stats }));
+    const rowsToUpsert = freshEntries.map(({ conversationId, project, stats }) => ({ conversationId, project, stats }));
     const rowsUpdated = rowsToUpsert.length > 0 ? upsertCsvRows(ledgerDir, rowsToUpsert, { removePrefixes }) : 0;
     if (metaToWrite !== null) {
       writeAtomic(metaCachePath, metaToWrite);
@@ -2162,7 +2184,7 @@ function importAllBrains(options = {}) {
         } catch {}
       }
     }
-    return { updated: rowsUpdated, boardResult: htmlRes };
+    return { updated: rowsUpdated, boardResult: htmlRes, staleSkipped: targetEntries.length - freshEntries.length };
   });
   return {
     sessionsFound: found,
@@ -2172,6 +2194,7 @@ function importAllBrains(options = {}) {
     boardFile: boardResult.boardFile,
     unreadableBrainDirs: [...unreadableDirs],
     skippedTranscripts: [...skippedTranscripts],
+    staleSkipped,
   };
 }
 
@@ -2320,6 +2343,7 @@ function formatImportText(res) {
     `ponytail-agy-band import: ${res.sessionsFound} agy session(s) found (${res.cachedSessions} from cache), ${res.rowsUpdated} row(s) updated, ${res.totalBoardTasks} total task(s) on ${res.boardFile}`,
     ...(unreadable.length > 0 ? [`unreadable brain dirs: ${unreadable.join(', ')}`] : []),
     ...(skipped.length > 0 ? [`skipped unreadable transcripts: ${skipped.join(', ')}`] : []),
+    ...(res.staleSkipped > 0 ? [`skipped ${res.staleSkipped} session(s) whose transcripts changed during import`] : []),
   ].join('\n') + '\n';
 }
 

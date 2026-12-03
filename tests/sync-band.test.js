@@ -2444,6 +2444,77 @@ test('importAllBrains re-parses cache entries written by another plugin version'
   assert.equal(thirdImport.cachedSessions, 1);
 });
 
+test('import skips rows whose transcripts changed after they were parsed', t => {
+  const tmp = makeTmpDir('pw-agy-import-stale-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ponytailDir = makePonytailFixture(tmp);
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const repoDir = path.join(tmp, 'stale-proj');
+  fs.mkdirSync(repoDir, { recursive: true });
+  spawnSync('git', ['init', repoDir], { stdio: 'ignore' });
+  const options = { brainDirs: [brainDir], ledgerDir, ponytailDir, allowTempWorkspaces: true };
+
+  const staleId = '12121212-1212-1212-1212-121212121212';
+  const childId = '34343434-3434-3434-3434-343434343434';
+  const freshId = '56565656-5656-5656-5656-565656565656';
+  const transcriptOf = id => path.join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
+  const turn = (label, extraCalls = []) => [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: label },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:05Z', input_tokens: 100, cache_read_tokens: 0, output_tokens: 10, tool_calls: [...extraCalls, { name: 'read_file', args: { Path: JSON.stringify(path.join(repoDir, 'a.js')) } }] },
+  ];
+  writeJsonl(transcriptOf(staleId), [
+    ...turn('Stale root', [{ name: 'invoke_subagent', args: {} }]),
+    { step_index: 2, source: 'MODEL', type: 'GENERIC', created_at: '2026-11-15T10:00:06Z', content: `Spawned subagent conversationId="${childId}"` },
+  ]);
+  writeJsonl(transcriptOf(childId), turn('Child'));
+  writeJsonl(transcriptOf(freshId), turn('Fresh root'));
+
+  const csvText = () => fs.readdirSync(ledgerDir)
+    .filter(f => f.endsWith('.csv'))
+    .map(f => fs.readFileSync(path.join(ledgerDir, f), 'utf8'))
+    .join('\n');
+
+  // Grow the stale root's transcript when the import takes the ledger lock, i.e. after parsing.
+  let lockOpens = 0;
+  const origOpenSync = fs.openSync;
+  fs.openSync = function (p, flags) {
+    if (path.basename(String(p)) === '.agy-band.lock' && flags === 'wx' && lockOpens++ === 0) {
+      fs.appendFileSync(
+        transcriptOf(staleId),
+        `${JSON.stringify({ step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:09Z', input_tokens: 30, cache_read_tokens: 0, output_tokens: 5, tool_calls: [] })}\n`,
+      );
+    }
+    return origOpenSync.apply(this, arguments);
+  };
+  let res;
+  try {
+    res = importAllBrains(options);
+  } finally {
+    fs.openSync = origOpenSync;
+  }
+  assert.equal(lockOpens, 1);
+  assert.equal(res.sessionsFound, 2);
+  assert.equal(res.staleSkipped, 1);
+  assert.equal(res.rowsUpdated, 1);
+  assert.match(formatImportText(res), /skipped 1 session\(s\) whose transcripts changed during import/);
+  const afterFirst = csvText();
+  assert.ok(afterFirst.includes(freshId.slice(0, 8)), 'fresh root row written');
+  assert.ok(!afterFirst.includes(staleId.slice(0, 8)), 'stale root row not written');
+  const { meta } = readSessionMeta(path.join(ledgerDir, '.agy-sessions.json'));
+  assert.equal(meta[childId]?.rolledInto, undefined, 'stale roll-up not recorded');
+  const cache = JSON.parse(fs.readFileSync(path.join(ledgerDir, '.agy-import-cache.json'), 'utf8'));
+  assert.equal(cache.entries[staleId], undefined, 'stale root not cached');
+  assert.equal(cache.entries[childId], undefined, 'stale child not cached');
+  assert.ok(cache.entries[freshId], 'fresh root cached');
+
+  const second = importAllBrains(options);
+  assert.equal(second.staleSkipped, 0);
+  assert.equal(second.rowsUpdated, 1);
+  assert.ok(csvText().includes(staleId.slice(0, 8)), 'stale root imported once unchanged');
+  assert.doesNotMatch(formatImportText(second), /changed during import/);
+});
+
 test('CLI rejects invalid flags, missing values, --*=*, orphan modifiers, and conflicting modes with exit 2', () => {
   const invalidCases = [
     ['--unknown'],
