@@ -2787,6 +2787,16 @@ test('manifest versions stay in lockstep and scripts/bump-version.sh handles bum
       { args: ['--unknown'], setup: {} },
       { args: ['patch', '-m'], setup: {} },
       { args: ['patch', '-m', ''], setup: {} },
+      {
+        args: ['patch', '-m', '--dry-run'],
+        setup: {},
+        error: 'option -m requires a note, got option --dry-run',
+      },
+      {
+        args: ['patch', '-m', '--gate'],
+        setup: {},
+        error: 'option -m requires a note, got option --gate',
+      },
       { args: ['patch', 'minor'], setup: {} },
       { args: ['1.2'], setup: {} },
       { args: ['0.1.0'], setup: {} },
@@ -2808,6 +2818,7 @@ test('manifest versions stay in lockstep and scripts/bump-version.sh handles bum
       const before = fx.readState();
       const res = fx.run(tc.args);
       assert.equal(res.status, 1, `expected exit 1 for ${JSON.stringify(tc.args)}, got ${res.status}: ${res.stdout}`);
+      if (tc.error) assert.equal(res.stderr.split('\n')[0], tc.error);
       const after = fx.readState();
       assert.equal(after.pluginRaw, before.pluginRaw);
       assert.equal(after.pkgRaw, before.pkgRaw);

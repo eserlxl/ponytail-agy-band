@@ -36,6 +36,13 @@ while [ $# -gt 0 ]; do
         usage >&2
         exit 1
       fi
+      case "$2" in
+        --dry-run|--gate|-m|--message|-h|--help)
+          echo "option $1 requires a note, got option $2" >&2
+          usage >&2
+          exit 1
+          ;;
+      esac
       NOTE="$2"
       HAS_NOTE=1
       shift 2

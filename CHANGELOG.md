@@ -13,6 +13,7 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 - Added a regression test in `tests/sync-band.test.js` verifying `scripts/bump-version.sh` rollback of `plugin.json` and `package.json` after a late `CHANGELOG.md` write failure.
 
 ### Fixed
+- Reject recognized option tokens as `-m` or `--message` notes in `scripts/bump-version.sh`, preventing accidental version bumps when a note is missing.
 - Abort `upsertCsvRows` on non-`ENOENT` ledger read errors (such as `EIO` or `EACCES`) instead of treating the CSV as empty and overwriting existing Claude Code and `agy` rows.
 - Anchor stale temp-file cleanup (`sweepStaleTempFiles`) to `writeAtomic` temporary filenames so project ledger CSVs whose names contain `.tmp.<digits>` are never deleted.
 - Fall back across `workspacePaths` and `payload.cwd` in `handleHookPayload` to store the first non-ignored hook `cwd` when the first workspace path is ignored (such as home or temp directories).
