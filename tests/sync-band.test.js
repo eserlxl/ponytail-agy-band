@@ -1403,6 +1403,78 @@ test('project inference resolves worktree folders to the main project', t => {
   }
 });
 
+function recordGitCalls(t, tmp) {
+  const binDir = path.join(tmp, 'bin');
+  const gitPath = path.join(binDir, 'git');
+  fs.mkdirSync(binDir);
+  fs.writeFileSync(
+    gitPath,
+    `#!/bin/sh
+printf '%s\\n' "$2" >> "$0.calls"
+PATH=\${PATH#*:}
+exec git "$@"
+`,
+    { mode: 0o755 },
+  );
+  const originalPath = process.env.PATH;
+  process.env.PATH = [binDir, originalPath].join(path.delimiter);
+  t.after(() => {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  });
+  return `${gitPath}.calls`;
+}
+
+test('git root discovery resolves 50 sibling directories without spawning Git', t => {
+  const tmp = fs.realpathSync.native(makeTmpDir('pw-agy-git-root-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const repo = path.join(tmp, 'main-repo');
+  const init = spawnSync('git', ['init', repo], { encoding: 'utf8' });
+  assert.equal(init.status, 0, init.stderr);
+  const gitLog = recordGitCalls(t, tmp);
+  const projectCache = new Map();
+  const gitCache = new Map();
+
+  for (let i = 0; i < 50; i++) {
+    const dir = path.join(repo, `dir-${i}`);
+    fs.mkdirSync(dir);
+    assert.equal(projectOf(dir, projectCache, gitCache), 'main-repo');
+    assert.equal(gitCache.get(dir), repo);
+  }
+  assert.equal(gitCache.get(repo), repo);
+  assert.equal(fs.existsSync(gitLog), false);
+});
+
+test('git root discovery resolves linked worktree siblings to the main repository with one Git call', t => {
+  const tmp = fs.realpathSync.native(makeTmpDir('pw-agy-git-root-worktree-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const repo = path.join(tmp, 'main-repo');
+  const worktree = path.join(tmp, 'linked-checkout');
+  for (const args of [
+    ['init', repo],
+    [
+      '-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgSign=false',
+      'commit', '--allow-empty', '-m', 'Initial commit',
+    ],
+    ['-C', repo, 'worktree', 'add', '-b', 'linked', worktree],
+  ]) {
+    const git = spawnSync('git', args, { encoding: 'utf8' });
+    assert.equal(git.status, 0, git.stderr);
+  }
+  const gitLog = recordGitCalls(t, tmp);
+  const projectCache = new Map();
+  const gitCache = new Map();
+
+  for (const name of ['src', 'docs']) {
+    const dir = path.join(worktree, name);
+    fs.mkdirSync(dir);
+    assert.equal(projectOf(dir, projectCache, gitCache), 'main-repo');
+    assert.equal(gitCache.get(dir), repo);
+  }
+  assert.equal(gitCache.get(worktree), repo);
+  assert.equal(fs.readFileSync(gitLog, 'utf8'), `${worktree}\n`);
+});
+
 test('handleHookPayload keeps valid cached cwd when Stop passes ignored paths and projectOf resolves deleted git subdirs', t => {
   const tmp = makeTmpDir('pw-agy-cwd-guard-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -5418,4 +5490,20 @@ test('a parse failure on an unreadable transcript never leaves stale root stats 
   const after = run();
   assert.deepEqual(after.skippedTranscripts, []);
   assert.notEqual(parentRow(), before, 'the grown parent must be parsed again, not served from a stale cache entry');
+});
+
+test('git root discovery asks Git about a stray .git directory without HEAD', t => {
+  const tmp = fs.realpathSync.native(makeTmpDir('pw-agy-git-root-stray-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const stray = path.join(tmp, 'not-a-repo');
+  const sub = path.join(stray, 'sub');
+  fs.mkdirSync(path.join(stray, '.git'), { recursive: true });
+  fs.mkdirSync(sub);
+  const gitLog = recordGitCalls(t, tmp);
+  const gitCache = new Map();
+
+  projectOf(sub, new Map(), gitCache);
+  // Git rejects an empty .git directory, so the walk must not treat it as a repository root.
+  assert.equal(gitCache.get(sub), null);
+  assert.equal(fs.readFileSync(gitLog, 'utf8').trim().split('\n').length, 1);
 });

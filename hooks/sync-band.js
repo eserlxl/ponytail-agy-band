@@ -554,20 +554,52 @@ function stripWorktreeSegment(p) {
 }
 
 function resolveGitRoot(candidatePath, gitCache) {
-  let d = stripWorktreeSegment(candidatePath);
+  let dir = stripWorktreeSegment(candidatePath);
   try {
-    while (d && path.dirname(d) !== d && !fs.existsSync(d)) d = path.dirname(d);
-    if (!d || path.dirname(d) === d) return null;
-    if (fs.statSync(d).isFile()) d = path.dirname(d);
+    while (dir && path.dirname(dir) !== dir && !fs.existsSync(dir)) dir = path.dirname(dir);
+    if (!dir || path.dirname(dir) === dir) return null;
+    const stat = fs.statSync(dir);
+    if (stat.isFile()) dir = path.dirname(dir);
+    else if (!stat.isDirectory()) return null;
+    if (path.dirname(dir) === dir) return null;
+    // Git discovers repositories from the physical directory after changing to it.
+    dir = fs.realpathSync.native(dir);
   } catch {
     return null;
   }
-  if (!d || path.dirname(d) === d) return null;
-  if (!gitCache) return gitCommonRoot(d);
-  if (!gitCache.has(d)) {
-    gitCache.set(d, gitCommonRoot(d));
+
+  const visited = [];
+  let root = null;
+  for (;;) {
+    if (gitCache?.has(dir)) {
+      root = gitCache.get(dir);
+      break;
+    }
+    visited.push(dir);
+
+    const markerPath = path.join(dir, '.git');
+    let needsGit = true;
+    try {
+      const marker = fs.lstatSync(markerPath, { throwIfNoEntry: false });
+      if (marker?.isDirectory() && fs.statSync(path.join(markerPath, 'HEAD'), { throwIfNoEntry: false })?.isFile()) {
+        root = dir;
+        break;
+      }
+      needsGit = Boolean(marker);
+    } catch {
+      // Let Git handle a marker that could not be inspected.
+    }
+    if (needsGit) {
+      root = gitCommonRoot(dir);
+      break;
+    }
+
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
   }
-  return gitCache.get(d);
+  for (const entry of visited) gitCache?.set(entry, root);
+  return root;
 }
 
 function projectOf(cwd, cache, gitCache) {
