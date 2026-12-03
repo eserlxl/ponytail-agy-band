@@ -782,13 +782,13 @@ function testCountsFromOutput(output) {
     passed:
       num(/^[ \t]*Tests:?[ \t]+.*?(\d+)[ \t]+passed\b/im) ??
       num(/(?:ℹ|#)\s*pass\s+(\d+)/i) ??
-      sumCounts(/\btest result:.*?(\d+)[ \t]+passed\b/gi) ??
+      sumCounts(/^[ \t]*test result:.*?(\d+)[ \t]+passed\b/gim) ??
       num(/(\d+)\s+(?:passed|passing)\b/i) ??
       num(/\bpassed:\s*(\d+)/i),
     failed:
       num(/^[ \t]*Tests:?[ \t]+.*?(\d+)[ \t]+failed\b/im) ??
       num(/(?:ℹ|#)\s*fail\s+(\d+)/i) ??
-      sumCounts(/\btest result:.*?(\d+)[ \t]+failed\b/gi) ??
+      sumCounts(/^[ \t]*test result:.*?(\d+)[ \t]+failed\b/gim) ??
       num(/(\d+)\s+(?:failed|failing)\b/i) ??
       num(/\bfailed:\s*(\d+)/i),
   };

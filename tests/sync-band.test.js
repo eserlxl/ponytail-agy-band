@@ -3089,6 +3089,11 @@ test('testCountsFromOutput reads the overall summary', () => {
     'test result: FAILED. 5 passed; 2 failed; 0 ignored';
   assert.deepEqual(testCountsFromOutput(cargoFailure), { passed: 9, failed: 3 });
 
+  // A log line that quotes a summary is not a summary line.
+  const cargoQuoted = 'test result: ok. 4 passed; 0 failed; 0 ignored\n' +
+    'echo: test result: FAILED. 99 passed; 7 failed';
+  assert.deepEqual(testCountsFromOutput(cargoQuoted), { passed: 4, failed: 0 });
+
   assert.deepEqual(testCountsFromOutput('5 passed, 1 failed'), { passed: 5, failed: 1 });
 });
 
