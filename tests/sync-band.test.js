@@ -3497,6 +3497,28 @@ test('status and import name unreadable brain dirs', t => {
   assert.match(importText, /1 agy session\(s\) found \(0 from cache\)/);
   assert.ok(importText.split('\n').includes(`unreadable brain dirs: ${blocked}`));
 
+  // The real CLI routes the unreadable report through --status and --import.
+  // A regular file as --brain-dir makes readdirSync fail with ENOTDIR (unreadable).
+  const fileBrainDir = path.join(tmp, 'brain-file');
+  fs.writeFileSync(fileBrainDir, 'not a directory\n', 'utf8');
+  const fileBlocked = path.resolve(fileBrainDir);
+  const cliLedgerDir = path.join(tmp, 'cli-band');
+  const runCli = extra => {
+    const res = spawnSync(
+      process.execPath,
+      ['--no-warnings', SYNC_SCRIPT, ...extra, '--brain-dir', fileBrainDir, '--ledger-dir', cliLedgerDir, '--ponytail-dir', ponytailDir],
+      { env: { ...process.env, PONYTAIL_AGY_ALLOW_TEMP: '1' }, encoding: 'utf8', timeout: 15000 },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout;
+  };
+  const cliStatusText = runCli(['--status']);
+  assert.ok(cliStatusText.split('\n').includes(`  unreadableBrainDirs: ${fileBlocked}`), cliStatusText);
+  assert.deepEqual(JSON.parse(runCli(['--status', '--json']).trim()).unreadableBrainDirs, [fileBlocked]);
+  const cliImportText = runCli(['--import']);
+  assert.ok(cliImportText.split('\n').includes(`unreadable brain dirs: ${fileBlocked}`), cliImportText);
+  assert.deepEqual(JSON.parse(runCli(['--import', '--json']).trim()).unreadableBrainDirs, [fileBlocked]);
+
   // A readable status omits the field.
   assert.equal(inspectBandStatus({ brainDirs, ledgerDir, ponytailDir }).unreadableBrainDirs, undefined);
 
