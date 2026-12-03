@@ -24,6 +24,7 @@ const CSV_HEADER =
 const IDLE_MS = 30 * 60000;
 const STDIN_TIMEOUT_MS = 4000;
 const SESSION_META_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const IMPORT_RECORD_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 const LAST_ERROR_FILE = '.agy-last-error.json';
 const SKIP_SOURCE_DIR =
   /(^|\/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|fixtures|tests?|__tests__|spec)(\/|$)/;
@@ -461,8 +462,8 @@ function streamJsonl(filePath, onRecord) {
   }
 }
 
-/** Stream JSONL records once per file when a per-run record cache is supplied. */
-function streamTranscriptRecords(filePath, onRecord, recordCache) {
+/** Replay cached records or stream the file, optionally caching a miss. */
+function streamTranscriptRecords(filePath, onRecord, recordCache, cacheOnMiss = true) {
   if (!recordCache) {
     streamJsonl(filePath, onRecord);
     return;
@@ -470,6 +471,10 @@ function streamTranscriptRecords(filePath, onRecord, recordCache) {
   const key = path.resolve(filePath);
   let cached = recordCache.get(key);
   if (!cached) {
+    if (!cacheOnMiss) {
+      streamJsonl(filePath, onRecord);
+      return;
+    }
     cached = [];
     streamJsonl(filePath, r => {
       cached.push({
@@ -886,7 +891,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
   const ponytailDir = options.ponytailDir;
   const allowTemp = Boolean(options.allowTempWorkspaces || process.env.PONYTAIL_AGY_ALLOW_TEMP === '1');
   const hasExplicitCwd = Boolean(meta.cwd && !isIgnoredWorkspacePath(meta.cwd, allowTemp));
-  const recordCache = options.recordCache;
+  const { recordCache, cacheOnMiss } = options;
 
   const records = [];
   const rootCounts = new Map();
@@ -1076,7 +1081,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
       t,
       toolCalls: Array.isArray(r.tool_calls) ? r.tool_calls.map(tc => tc && tc.name) : [],
     });
-  }, recordCache);
+  }, recordCache, cacheOnMiss);
 
   if (!hasHuman || !hasReply || !Number.isFinite(startedMs)) return null;
 
@@ -1113,6 +1118,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
       }
     },
     recordCache,
+    cacheOnMiss,
   );
   }
 
@@ -1750,6 +1756,7 @@ function importAllBrains(options = {}) {
   const parentToChildren = new Map();
   const linksById = new Map();
   const recordCache = new Map();
+  let cachedTranscriptBytes = 0;
   for (const [id, info] of sessions) {
     const cached = !force ? prevCacheEntries[id] : null;
     if (
@@ -1767,7 +1774,10 @@ function importAllBrains(options = {}) {
         startedMs: Number.isFinite(cached.childCandidates.startedMs) ? cached.childCandidates.startedMs : NaN,
       });
     } else {
-      const links = collectChildCandidates(info.transcriptPath, id, recordCache);
+      const cache = cachedTranscriptBytes + info.size <= IMPORT_RECORD_CACHE_MAX_BYTES ? recordCache : undefined;
+      const previousCacheSize = recordCache.size;
+      const links = collectChildCandidates(info.transcriptPath, id, cache);
+      if (recordCache.size > previousCacheSize) cachedTranscriptBytes += info.size;
       linksById.set(id, links);
       cacheDirty = true;
     }
@@ -1859,10 +1869,13 @@ function importAllBrains(options = {}) {
         allowTempWorkspaces: options.allowTempWorkspaces,
         defaultLevel,
         recordCache,
+        cacheOnMiss: false,
       });
       nextCacheEntries[id].rootCache = { metaSig, envSig, childSigs, stats: stats || null };
       cacheDirty = true;
     }
+    recordCache.delete(path.resolve(info.transcriptPath));
+    for (const childPath of childPaths) recordCache.delete(path.resolve(childPath));
     if (!stats) {
       for (const cid of parentToChildren.get(id) || []) rootsToImport.push(cid);
       continue;
