@@ -1762,8 +1762,9 @@ function importAllBrains(options = {}) {
   const priceImporter = resolveClaudePriceImporter(ponytailDir) || '';
   const envSig = `${ponytailDir}|${priceImporter}|${allowTemp}|${defaultLevel}`;
 
-  for (const [id, info] of sessions) {
-    if (childToParent.has(id)) continue;
+  const rootsToImport = [...sessions.keys()].filter(id => !childToParent.has(id));
+  for (const id of rootsToImport) {
+    const info = sessions.get(id);
     const descendantIds = collectDescendants(id, pid => parentToChildren.get(pid));
     const childPaths = descendantIds.map(cid => sessions.get(cid).transcriptPath);
     const childSigs = descendantIds
@@ -1803,7 +1804,10 @@ function importAllBrains(options = {}) {
       nextCacheEntries[id].rootCache = { metaSig, envSig, childSigs, stats: stats || null };
       cacheDirty = true;
     }
-    if (!stats) continue;
+    if (!stats) {
+      for (const cid of parentToChildren.get(id) || []) rootsToImport.push(cid);
+      continue;
+    }
     entries.push({ conversationId: id, project: stats.project, stats, fromCache, descendantIds });
   }
 
