@@ -10,6 +10,7 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 ### Changed
 - `README.md` trimmed to a landing page with a Quick start, a "What it writes" safety section and a Documentation table; the metrics, configuration and troubleshooting sections moved to `docs/metrics.md`, `docs/configuration.md` and `docs/troubleshooting.md`.
 - The JSON manifest and hardcoded home-path checks moved from the GitHub workflow into `npm test`.
+- README, CONTRIBUTING and the troubleshooting guide state that rendering through Ponytail's `board.ts` needs `module.stripTypeScriptTypes` (Node.js 22.13+ on 22.x, 23.2+ on 23.x, or 24+); the hook itself still runs on 22.6. The import skill shows `--status` as its own command and links the `boardFile` the importer reports.
 - Added a regression test in `tests/sync-band.test.js` verifying `scripts/bump-version.sh` rollback of `plugin.json` and `package.json` after a late `CHANGELOG.md` write failure.
 
 ### Fixed
@@ -31,6 +32,13 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 - Order cached Ponytail pre-release directories by SemVer pre-release precedence (`beta2` before `beta10`).
 - A child subagent's `Stop` after its parent's `Stop` refreshes the parent row instead of adding a second, double-counted child row.
 - Import the subagent children of an empty parent (one without an answered human turn) instead of dropping them with it.
+- Bill steps before a session's first model switch at the transcript's previous model instead of the latest model a hook saved, which re-billed early turns at the new model's rate.
+- Read the overall test summary for the tests label: the Jest/Vitest `Tests` line, the node --test summary, or the sum of cargo `test result` lines that start a line, with ANSI colours stripped (Jest and Vitest showed their suite or file count).
+- Price Claude `(Thinking)` and `-thinking` variants like their base model instead of leaving the session's cost blank, and label dated (`-YYYYMMDD`) and Fable Claude ids correctly.
+- `--import` records `rolledInto` for the children it rolls into a parent, so a later child `Stop` refreshes the parent row instead of adding a double-counted child row.
+- Scan every `~/.gemini/antigravity*/brain` directory, not only `antigravity-cli`, `antigravity` and `antigravity-ide`.
+- Bound a first or `--force` import's memory: the shared transcript record cache holds at most 64 MiB of transcripts and drops each session tree once parsed (a 600 MB synthetic brain peaked at 281 MB instead of 843 MB).
+- Never rewrite `.agy-sessions.json` after a failed read (EIO, EACCES); the hook or import aborts before writing metadata, CSVs or the import cache.
 
 ## [0.2.0] - 2026-11-16
 
