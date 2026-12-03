@@ -19,6 +19,8 @@ const {
   discoverChildIds,
   estimateStepCost,
   formatBoardModel,
+  formatImportText,
+  formatStatusText,
   handleHookPayload,
   importAllBrains,
   inspectBandStatus,
@@ -1664,7 +1666,8 @@ test('estimateStepCost covers Gemini and Claude tiered pricing and CLI --import 
     },
   );
   assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stdout, /ponytail-agy-band import: 1 agy session\(s\) parsed, 1 row\(s\) updated, 1 total task\(s\)/);
+  assert.match(res.stdout, /ponytail-agy-band import: 1 agy session\(s\) parsed \(0 from cache\), 1 row\(s\) updated, 1 total task\(s\)/);
+  assert.doesNotMatch(res.stdout, /unreadable brain dirs/);
   assert.ok(fs.existsSync(path.join(ledgerDir, 'cli-import-repo.csv')));
   assert.ok(fs.existsSync(path.join(ledgerDir, 'board.html')));
 });
@@ -3445,6 +3448,77 @@ test('hook failures are recorded and reported by --status', t => {
   // Non-object .agy-last-error.json is ignored by inspectBandStatus.
   fs.writeFileSync(lastErrorPath, '[]', 'utf8');
   assert.equal(inspectBandStatus({ brainDirs: [brainDir], ledgerDir, ponytailDir }).lastHookError, undefined);
+});
+
+test('status and import name unreadable brain dirs', t => {
+  const tmp = makeTmpDir('pw-agy-unreadable-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ponytailDir = makePonytailFixture(tmp);
+  const okBrainDir = path.join(tmp, 'brain-ok');
+  const blockedBrainDir = path.join(tmp, 'brain-blocked');
+  const ledgerDir = path.join(tmp, 'band');
+  const repoDir = path.join(tmp, 'unreadable-repo');
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(blockedBrainDir, { recursive: true });
+  spawnSync('git', ['init', repoDir], { stdio: 'ignore' });
+  writeJsonl(path.join(okBrainDir, 'abababab-1111-2222-3333-444444444444', '.system_generated', 'logs', 'transcript.jsonl'), [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Readable session' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:05Z', input_tokens: 100, cache_read_tokens: 0, output_tokens: 10, tool_calls: [{ name: 'read_file', args: { Path: JSON.stringify(path.join(repoDir, 'a.js')) } }] },
+  ]);
+  const brainDirs = [okBrainDir, blockedBrainDir];
+  const blocked = path.resolve(blockedBrainDir);
+
+  const origReaddirSync = fs.readdirSync;
+  let status;
+  let importRes;
+  try {
+    fs.readdirSync = (dir, ...args) => {
+      if (path.resolve(String(dir)) === blocked) throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+      return origReaddirSync(dir, ...args);
+    };
+    status = inspectBandStatus({ brainDirs, ledgerDir, ponytailDir });
+    importRes = importAllBrains({ brainDirs, ledgerDir, ponytailDir, allowTempWorkspaces: true });
+  } finally {
+    fs.readdirSync = origReaddirSync;
+  }
+
+  // --status --json prints JSON.stringify(status); the human report uses formatStatusText.
+  const statusJson = JSON.parse(JSON.stringify(status));
+  assert.deepEqual(statusJson.unreadableBrainDirs, [blocked]);
+  assert.equal(statusJson.conversationCount, 1);
+  assert.ok(formatStatusText(status).split('\n').includes(`  unreadableBrainDirs: ${blocked}`));
+
+  // --import --json prints JSON.stringify(res); the text summary uses formatImportText.
+  const importJson = JSON.parse(JSON.stringify(importRes));
+  assert.deepEqual(importJson.unreadableBrainDirs, [blocked]);
+  assert.equal(importJson.sessionsFound, 1);
+  assert.equal(importJson.cachedSessions, 0);
+  const importText = formatImportText(importRes);
+  assert.match(importText, /1 agy session\(s\) parsed \(0 from cache\)/);
+  assert.ok(importText.split('\n').includes(`unreadable brain dirs: ${blocked}`));
+
+  // A readable status omits the field.
+  assert.equal(inspectBandStatus({ brainDirs, ledgerDir, ponytailDir }).unreadableBrainDirs, undefined);
+
+  // A warm CLI import with every directory readable serves the session from cache.
+  const warm = spawnSync(
+    process.execPath,
+    ['--no-warnings', SYNC_SCRIPT, '--import', '--brain-dir', okBrainDir, '--brain-dir', blockedBrainDir, '--ledger-dir', ledgerDir, '--ponytail-dir', ponytailDir],
+    { env: { ...process.env, PONYTAIL_AGY_ALLOW_TEMP: '1' }, encoding: 'utf8', timeout: 15000 },
+  );
+  assert.equal(warm.status, 0, warm.stderr);
+  const fromCache = warm.stdout.match(/parsed \((\d+) from cache\)/);
+  assert.ok(fromCache, warm.stdout);
+  assert.ok(Number(fromCache[1]) > 0, warm.stdout);
+  assert.doesNotMatch(warm.stdout, /unreadable brain dirs/);
+
+  const warmJson = spawnSync(
+    process.execPath,
+    ['--no-warnings', SYNC_SCRIPT, '--import', '--json', '--brain-dir', okBrainDir, '--ledger-dir', ledgerDir, '--ponytail-dir', ponytailDir],
+    { env: { ...process.env, PONYTAIL_AGY_ALLOW_TEMP: '1' }, encoding: 'utf8', timeout: 15000 },
+  );
+  assert.equal(warmJson.status, 0, warmJson.stderr);
+  assert.deepEqual(JSON.parse(warmJson.stdout.trim()).unreadableBrainDirs, []);
 });
 
 test('CHECKPOINT steps are billed and [plan review] resets the execution tariff', t => {

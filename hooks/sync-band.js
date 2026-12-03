@@ -1668,7 +1668,8 @@ function inspectBandStatus(options = {}) {
   const brainDirs = Array.isArray(options.brainDirs)
     ? options.brainDirs
     : defaultBrainDirs();
-  const sessions = collectBrainSessions(brainDirs);
+  const unreadableDirs = new Set();
+  const sessions = collectBrainSessions(brainDirs, unreadableDirs);
   const ledgerDir = options.ledgerDir || defaultLedgerDir();
   let csvFiles = [];
   try {
@@ -1707,6 +1708,7 @@ function inspectBandStatus(options = {}) {
     ponytailDir: hasPonytailBoard ? candidatePonytailDir : null,
     boardMode,
   };
+  if (unreadableDirs.size > 0) status.unreadableBrainDirs = [...unreadableDirs];
   if (boardCompileError) status.boardCompileError = boardCompileError;
   if (isPlainObject(lastHookError)) status.lastHookError = lastHookError;
   return status;
@@ -1998,6 +2000,7 @@ function importAllBrains(options = {}) {
     rowsUpdated: updated,
     totalBoardTasks: boardResult.totalTasks,
     boardFile: boardResult.boardFile,
+    unreadableBrainDirs: [...unreadableDirs],
   };
 }
 
@@ -2121,6 +2124,33 @@ function handleHookPayload(payload, options = {}) {
   return event === 'Stop' ? { decision: 'allow' } : {};
 }
 
+/** Render the human-readable `--status` report for an `inspectBandStatus` result. */
+function formatStatusText(status) {
+  return [
+    `ponytail-agy-band status:`,
+    `  brainDirs (${status.brainDirs.length}): ${status.brainDirs.join(', ') || '(none)'}`,
+    ...(status.unreadableBrainDirs?.length ? [`  unreadableBrainDirs: ${status.unreadableBrainDirs.join(', ')}`] : []),
+    `  conversations: ${status.conversationCount}`,
+    `  ledgerDir: ${status.ledgerDir} (${status.csvFiles.length} csv file(s))`,
+    `  boardMode: ${status.boardMode}${status.ponytailDir ? ` (${status.ponytailDir})` : ''}`,
+    ...(status.boardCompileError ? [`  boardCompileError: ${status.boardCompileError}`] : []),
+    ...(status.lastHookError
+      ? [
+          `  lastHookError: ${status.lastHookError.at || 'unknown'} ${status.lastHookError.event || 'unknown'}: ${status.lastHookError.message || ''}`,
+        ]
+      : []),
+  ].join('\n') + '\n';
+}
+
+/** Render the human-readable `--import` summary for an `importAllBrains` result. */
+function formatImportText(res) {
+  const unreadable = Array.isArray(res.unreadableBrainDirs) ? res.unreadableBrainDirs : [];
+  return [
+    `ponytail-agy-band import: ${res.sessionsFound} agy session(s) parsed (${res.cachedSessions} from cache), ${res.rowsUpdated} row(s) updated, ${res.totalBoardTasks} total task(s) on ${res.boardFile}`,
+    ...(unreadable.length > 0 ? [`unreadable brain dirs: ${unreadable.join(', ')}`] : []),
+  ].join('\n') + '\n';
+}
+
 const CLI_HELP_TEXT = [
   'Usage: sync-band.js [options]',
   '',
@@ -2211,22 +2241,7 @@ if (require.main === module) {
     if (cli.json) {
       fs.writeSync(1, `${JSON.stringify(status)}\n`);
     } else {
-      fs.writeSync(
-        1,
-        [
-          `ponytail-agy-band status:`,
-          `  brainDirs (${status.brainDirs.length}): ${status.brainDirs.join(', ') || '(none)'}`,
-          `  conversations: ${status.conversationCount}`,
-          `  ledgerDir: ${status.ledgerDir} (${status.csvFiles.length} csv file(s))`,
-          `  boardMode: ${status.boardMode}${status.ponytailDir ? ` (${status.ponytailDir})` : ''}`,
-          ...(status.boardCompileError ? [`  boardCompileError: ${status.boardCompileError}`] : []),
-          ...(status.lastHookError
-            ? [
-                `  lastHookError: ${status.lastHookError.at || 'unknown'} ${status.lastHookError.event || 'unknown'}: ${status.lastHookError.message || ''}`,
-              ]
-            : []),
-        ].join('\n') + '\n',
-      );
+      fs.writeSync(1, formatStatusText(status));
     }
     process.exit(0);
   }
@@ -2235,10 +2250,7 @@ if (require.main === module) {
     if (cli.json) {
       fs.writeSync(1, `${JSON.stringify(res)}\n`);
     } else {
-      fs.writeSync(
-        1,
-        `ponytail-agy-band import: ${res.sessionsFound} agy session(s) parsed, ${res.rowsUpdated} row(s) updated, ${res.totalBoardTasks} total task(s) on ${res.boardFile}\n`,
-      );
+      fs.writeSync(1, formatImportText(res));
     }
     process.exit(0);
   }
@@ -2299,6 +2311,8 @@ module.exports = {
   discoverChildIds,
   estimateStepCost,
   formatBoardModel,
+  formatImportText,
+  formatStatusText,
   handleHookPayload,
   importAllBrains,
   inspectBandStatus,
