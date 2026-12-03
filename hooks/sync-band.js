@@ -730,19 +730,31 @@ function isSourceCodeFile(filePath, baseRoot = '') {
 }
 
 function testCountsFromOutput(output) {
+  const plainOutput = output.replace(/\x1b\[[\d;]*m/g, '');
   const num = re => {
-    const m = re.exec(output);
+    const m = re.exec(plainOutput);
     return m ? Number(m[1]) : undefined;
+  };
+  const sumCounts = re => {
+    let total;
+    for (const match of plainOutput.matchAll(re)) {
+      total = (total ?? 0) + Number(match[1]);
+    }
+    return total;
   };
   return {
     passed:
+      num(/^[ \t]*Tests:?[ \t]+.*?(\d+)[ \t]+passed\b/im) ??
+      num(/(?:ℹ|#)\s*pass\s+(\d+)/i) ??
+      sumCounts(/\btest result:.*?(\d+)[ \t]+passed\b/gi) ??
       num(/(\d+)\s+(?:passed|passing)\b/i) ??
-      num(/\bpassed:\s*(\d+)/i) ??
-      num(/(?:ℹ|#)\s*pass\s+(\d+)/i),
+      num(/\bpassed:\s*(\d+)/i),
     failed:
+      num(/^[ \t]*Tests:?[ \t]+.*?(\d+)[ \t]+failed\b/im) ??
+      num(/(?:ℹ|#)\s*fail\s+(\d+)/i) ??
+      sumCounts(/\btest result:.*?(\d+)[ \t]+failed\b/gi) ??
       num(/(\d+)\s+(?:failed|failing)\b/i) ??
-      num(/\bfailed:\s*(\d+)/i) ??
-      num(/(?:ℹ|#)\s*fail\s+(\d+)/i),
+      num(/\bfailed:\s*(\d+)/i),
   };
 }
 
@@ -2228,6 +2240,7 @@ module.exports = {
   resolveClaudePriceImporter,
   streamJsonl,
   sweepStaleTempFiles,
+  testCountsFromOutput,
   testsLabelFromState,
   upsertCsvRows,
   withLedgerLock,

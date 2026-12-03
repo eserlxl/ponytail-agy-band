@@ -28,6 +28,7 @@ const {
   resolveClaudePriceImporter,
   streamJsonl,
   sweepStaleTempFiles,
+  testCountsFromOutput,
   testsLabelFromState,
   upsertCsvRows,
   withLedgerLock,
@@ -2993,6 +2994,34 @@ test('tracked JSON manifests parse and tracked files carry no user home paths', 
   const offenders = ls.stdout.split('\0').filter(Boolean)
     .filter(f => homePath.test(fs.readFileSync(path.join(PLUGIN_ROOT, f), 'utf8')));
   assert.deepEqual(offenders, [], 'hardcoded user home paths in tracked files');
+});
+
+test('testCountsFromOutput reads the overall summary', () => {
+  const jest = 'Test Suites: 1 passed, 1 total\nTests:       47 passed, 47 total';
+  assert.deepEqual(testCountsFromOutput(jest), { passed: 47, failed: undefined });
+
+  const jestFailure = 'Test Suites: 2 failed, 1 passed, 3 total\n' +
+    '\x1b[1;37mTests:\x1b[0m       \x1b[31m1 failed\x1b[0m, \x1b[32m46 passed\x1b[0m, 47 total';
+  assert.deepEqual(testCountsFromOutput(jestFailure), { passed: 46, failed: 1 });
+
+  const vitest = ' Test Files  2 passed (2)\n      Tests  38 passed (38)';
+  assert.deepEqual(testCountsFromOutput(vitest), { passed: 38, failed: undefined });
+
+  const node = '# Log mentions 3 passed, 1 failed\n# tests 55\n# pass 55\n# fail 0';
+  assert.deepEqual(testCountsFromOutput(node), { passed: 55, failed: 0 });
+
+  const cargo = [
+    'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+    'test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+    'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out',
+  ].join('\n');
+  assert.deepEqual(testCountsFromOutput(cargo), { passed: 40, failed: 0 });
+
+  const cargoFailure = 'test result: FAILED. 4 passed; 1 failed; 0 ignored\n' +
+    'test result: FAILED. 5 passed; 2 failed; 0 ignored';
+  assert.deepEqual(testCountsFromOutput(cargoFailure), { passed: 9, failed: 3 });
+
+  assert.deepEqual(testCountsFromOutput('5 passed, 1 failed'), { passed: 5, failed: 1 });
 });
 
 test('testsLabelFromState labels a crashed test run as failed', () => {
