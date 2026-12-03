@@ -9,6 +9,7 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 - Name unreadable brain directories in `--status` (`unreadableBrainDirs`, only when present) and `--import` (`unreadableBrainDirs` in `--json`, an `unreadable brain dirs:` line in text), and show `(<n> from cache)` after the found count in the `--import` text summary.
 
 ### Changed
+- Title the standalone board `Ponytail Board`, as ponytail-codex-band does, so the shared `board.html` keeps one title whichever plugin wrote it last.
 - `README.md` trimmed to a landing page with a Quick start, a "What it writes" safety section and a Documentation table; the metrics, configuration and troubleshooting sections moved to `docs/metrics.md`, `docs/configuration.md` and `docs/troubleshooting.md`.
 - The JSON manifest and hardcoded home-path checks moved from the GitHub workflow into `npm test`.
 - README, CONTRIBUTING and the troubleshooting guide state that rendering through Ponytail's `board.ts` needs `module.stripTypeScriptTypes` (Node.js 22.13+ on 22.x, 23.2+ on 23.x, or 24+); the hook itself still runs on 22.6. The import skill shows `--status` as its own command and links the `boardFile` the importer reports.

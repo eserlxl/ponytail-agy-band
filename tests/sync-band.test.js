@@ -962,6 +962,8 @@ test('rebuildBoardHtml regenerates a stale standalone board but keeps a Ponytail
   assert.equal(regenRes.totalTasks, 1);
   const regenHtml = fs.readFileSync(boardFile, 'utf8');
   assert.equal(regenHtml.includes('OLD-TEMPLATE'), false);
+  // The shared board.html shows every agent's rows; ponytail-codex-band writes the same title.
+  assert.ok(regenHtml.includes('<title>Ponytail Board</title>'));
   assert.ok(regenHtml.includes('id="board-summary"'));
   const regenPayload = JSON.parse(regenHtml.match(/<script type="application\/json" id="board-data">([\s\S]*?)<\/script>/)[1]);
   assert.equal(regenPayload.tasks.length, 1);
