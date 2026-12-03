@@ -1469,6 +1469,25 @@ test('getClaudePrices caches custom tariffs per resolved ponytailDir', t => {
   assert.equal(estimateStepCost('claude-custom-x', false, 1_000_000, 0, 0, path.join(tmp, 'p1', '.')), 10);
 });
 
+test('Claude Thinking, dated and Fable ids price and label correctly', t => {
+  const tmp = makeTmpDir('pw-agy-claude-ids-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ponytailDir = makePonytailFixture(tmp);
+
+  const base = estimateStepCost('Claude Opus 4.6', false, 1_000_000, 1_000_000, 1_000_000, ponytailDir);
+  assert.ok(typeof base === 'number' && base > 0, `expected a base price, got ${base}`);
+  assert.equal(estimateStepCost('Claude Opus 4.6 (Thinking)', false, 1_000_000, 1_000_000, 1_000_000, ponytailDir), base);
+  assert.equal(estimateStepCost('claude-opus-4-6-thinking', false, 1_000_000, 1_000_000, 1_000_000, ponytailDir), base);
+
+  assert.equal(formatBoardModel('Claude Opus 4.6 (Thinking)'), 'Agy · Opus 4.6');
+  assert.equal(formatBoardModel('claude-opus-5-20260301'), 'Agy · Opus 5');
+  assert.equal(formatBoardModel('claude-opus-5-20260301-high'), 'Agy · Opus 5');
+  assert.equal(formatBoardModel('claude-fable-5-2'), 'Agy · Fable 5.2');
+  assert.equal(formatBoardModel('claude-opus-5-5-medium'), 'Agy · Opus 5.5');
+  assert.equal(formatBoardModel('Claude Sonnet 4.5 (High)'), 'Agy · Sonnet 4.5');
+  assert.equal(formatBoardModel('claude-haiku-5-5'), 'Agy · Haiku 5.5');
+});
+
 test('parseAgyTranscript skips scorePath git probes when meta.cwd is valid', t => {
   const tmp = makeTmpDir('pw-agy-skip-score-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

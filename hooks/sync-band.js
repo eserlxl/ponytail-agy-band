@@ -605,6 +605,8 @@ function normalizeClaudeId(model) {
   let s = String(model || '')
     .trim()
     .toLowerCase()
+    .replace(/\s*\(thinking\)\s*$/i, '')
+    .replace(/-thinking$/i, '')
     .replace(/\s*\((?:high|medium|low|xhigh|max)\)\s*$/i, '')
     .replace(/-(?:high|medium|low|xhigh|max)$/i, '')
     .replace(/\[.*\]$/, '')
@@ -691,20 +693,22 @@ function formatBoardModel(model) {
   if (/2\.5[-\s]flash/.test(s)) return 'Agy · Gemini 2.5 Flash';
   if (s.includes('gpt-oss-120b') || s.includes('gpt oss 120b')) return 'Agy · GPT OSS 120B';
 
-  if (s.includes('opus')) {
-    const m = /opus[-\s]*(\d+(?:[.\s-]\d+)?)/i.exec(s);
+  // Drop a trailing effort suffix and then a trailing -YYYYMMDD date so the
+  // version regex below never swallows the date as a minor version.
+  const claudeBase = s
+    .replace(/\s*\((?:high|medium|low|xhigh|max)\)\s*$/i, '')
+    .replace(/-(?:high|medium|low|xhigh|max)$/i, '')
+    .replace(/-\d{8}$/, '');
+  for (const [family, label] of [
+    ['opus', 'Opus'],
+    ['sonnet', 'Sonnet'],
+    ['haiku', 'Haiku'],
+    ['fable', 'Fable'],
+  ]) {
+    if (!claudeBase.includes(family)) continue;
+    const m = new RegExp(`${family}[-\\s]*(\\d+(?:[.\\s-]\\d+)?)`, 'i').exec(claudeBase);
     const ver = m ? ` ${m[1].replace(/[-\s]+/g, '.')}` : '';
-    return `Agy · Opus${ver}`;
-  }
-  if (s.includes('sonnet')) {
-    const m = /sonnet[-\s]*(\d+(?:[.\s-]\d+)?)/i.exec(s);
-    const ver = m ? ` ${m[1].replace(/[-\s]+/g, '.')}` : '';
-    return `Agy · Sonnet${ver}`;
-  }
-  if (s.includes('haiku')) {
-    const m = /haiku[-\s]*(\d+(?:[.\s-]\d+)?)/i.exec(s);
-    const ver = m ? ` ${m[1].replace(/[-\s]+/g, '.')}` : '';
-    return `Agy · Haiku${ver}`;
+    return `Agy · ${label}${ver}`;
   }
 
   const cleaned = raw
