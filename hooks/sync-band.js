@@ -1867,10 +1867,16 @@ function importAllBrains(options = {}) {
   const cachedSessions = targetEntries.filter(e => e.fromCache).length;
   const rootPrefixes = new Set(entries.map(e => `${e.conversationId.slice(0, 8)}-`));
   const removePrefixes = new Set();
+  const rolledIntoById = new Map();
   for (const e of targetEntries) {
+    const rootBrainDir = path.resolve(sessions.get(e.conversationId).brainDir);
     for (const cid of e.descendantIds) {
       const cp = `${cid.slice(0, 8)}-`;
       if (!rootPrefixes.has(cp)) removePrefixes.add(cp);
+      // shortcut: Stop only looks for the parent transcript in the child's brain directory.
+      if (path.resolve(sessions.get(cid).brainDir) === rootBrainDir) {
+        rolledIntoById.set(cid, e.conversationId);
+      }
     }
   }
 
@@ -1890,31 +1896,42 @@ function importAllBrains(options = {}) {
         JSON.stringify({ version: 1, pluginVersion: PLUGIN_VERSION, entries: { ...baseEntries, ...nextCacheEntries } }),
       );
     }
-    if (!projectFilter && !hasExplicitBrainDirs && unreadableDirs.size === 0 && fs.existsSync(metaCachePath)) {
-      const latestMeta = readJsonSafe(metaCachePath, undefined);
-      if (isPlainObject(latestMeta)) {
+    const rowsToUpsert = targetEntries.map(({ conversationId, project, stats }) => ({ conversationId, project, stats }));
+    const rowsUpdated = rowsToUpsert.length > 0 ? upsertCsvRows(ledgerDir, rowsToUpsert, { removePrefixes }) : 0;
+    const shouldPruneMeta = !projectFilter && !hasExplicitBrainDirs && unreadableDirs.size === 0;
+    if (shouldPruneMeta || rolledIntoById.size > 0) {
+      const rawMeta = readJsonSafe(metaCachePath, undefined);
+      const validMeta = isPlainObject(rawMeta);
+      const latestMeta = validMeta ? rawMeta : {};
+      const nowMs = Date.now();
+      let metaChanged = shouldPruneMeta && rawMeta !== undefined && !validMeta;
+      if (shouldPruneMeta) {
         const ttlMs = Number.isFinite(options.sessionMetaTtlMs) && options.sessionMetaTtlMs > 0
           ? options.sessionMetaTtlMs
           : SESSION_META_TTL_MS;
-        const nowMs = Date.now();
-        let metaPruned = false;
         for (const [id, meta] of Object.entries(latestMeta)) {
           if (sessions.has(id)) continue;
           const updatedAt = meta && typeof meta === 'object' ? meta.updatedAt : NaN;
           if (!Number.isFinite(updatedAt) || nowMs - updatedAt > ttlMs) {
             delete latestMeta[id];
-            metaPruned = true;
+            metaChanged = true;
           }
         }
-        if (metaPruned) {
-          writeAtomic(metaCachePath, JSON.stringify(latestMeta, null, 2));
-        }
-      } else if (latestMeta !== undefined) {
-        writeAtomic(metaCachePath, '{}\n');
+      }
+      for (const [cid, rolledInto] of rolledIntoById) {
+        const prev = isPlainObject(latestMeta[cid]) ? latestMeta[cid] : {};
+        if (prev.rolledInto === rolledInto) continue;
+        latestMeta[cid] = {
+          ...prev,
+          rolledInto,
+          updatedAt: Number.isFinite(prev.updatedAt) ? prev.updatedAt : nowMs,
+        };
+        metaChanged = true;
+      }
+      if (metaChanged) {
+        writeAtomic(metaCachePath, JSON.stringify(latestMeta, null, 2));
       }
     }
-    const rowsToUpsert = targetEntries.map(({ conversationId, project, stats }) => ({ conversationId, project, stats }));
-    const rowsUpdated = rowsToUpsert.length > 0 ? upsertCsvRows(ledgerDir, rowsToUpsert, { removePrefixes }) : 0;
     const htmlRes = rebuildBoardHtml(ledgerDir, ponytailDir);
     // Only a complete default re-sync clears the hook error observed before scanning.
     if (!projectFilter && !hasExplicitBrainDirs && unreadableDirs.size === 0) {

@@ -3810,6 +3810,68 @@ test('a child Stop after its parent Stop refreshes the parent row', t => {
   assert.equal(readMeta()[childId].rolledInto, parentId);
 });
 
+test('a child Stop after --import refreshes the parent row', t => {
+  const tmp = makeTmpDir('pw-agy-child-stop-after-import-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const parentId = 'aaaa1111-1111-1111-1111-111111111111';
+  const childId = 'bbbb2222-2222-2222-2222-222222222222';
+  const parentPath = path.join(brainDir, parentId, '.system_generated', 'logs', 'transcript.jsonl');
+  const childPath = path.join(brainDir, childId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  writeJsonl(parentPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Parent task' },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:00Z',
+      input_tokens: 100,
+      output_tokens: 10,
+      tool_calls: [{ name: 'invoke_subagent', args: {} }],
+    },
+    {
+      step_index: 2,
+      source: 'MODEL',
+      type: 'GENERIC',
+      created_at: '2026-11-15T10:01:01Z',
+      content: `Subagent launched: conversationId=${childId}`,
+    },
+  ]);
+  const childRecords = [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:01:02Z', content: 'Child task' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:01:03Z', input_tokens: 50, output_tokens: 5 },
+  ];
+  writeJsonl(childPath, childRecords);
+
+  const assertParentTokens = (total, output) => {
+    const csvFiles = fs.readdirSync(ledgerDir).filter(f => f.endsWith('.csv'));
+    assert.deepEqual(csvFiles, ['antigravity.csv']);
+    const rows = fs.readFileSync(path.join(ledgerDir, csvFiles[0]), 'utf8').trimEnd().split('\n');
+    assert.equal(rows.length, 2, 'ledger must hold only header + one parent row');
+    const cols = rows[1].split(',');
+    assert.ok(cols[0].startsWith(`${parentId.slice(0, 8)}-`), `expected parent row, got ${cols[0]}`);
+    assert.deepEqual(cols.slice(7, 9), [String(total), String(output)]);
+  };
+
+  const options = { ledgerDir, ponytailDir: tmp };
+  const imported = importAllBrains({ ...options, brainDirs: [brainDir], project: 'antigravity' });
+  assert.equal(imported.sessionsFound, 1);
+  assertParentTokens(165, 15);
+
+  writeJsonl(childPath, [
+    ...childRecords,
+    { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:02:00Z', content: 'Child follow-up' },
+    { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:02:01Z', input_tokens: 30, output_tokens: 3 },
+  ]);
+
+  const stopped = handleHookPayload({ hookEventName: 'Stop', conversationId: childId, transcriptPath: childPath }, options);
+  assert.deepEqual(stopped, { decision: 'allow' });
+  assertParentTokens(198, 18);
+});
+
 test('handleHookPayload rolledInto handles multi-hop chains, cycles, missing ancestor transcripts, hop cap, and standalone children', t => {
   const tmp = makeTmpDir('pw-agy-rolled-into-edges-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
