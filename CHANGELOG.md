@@ -5,7 +5,7 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 ## [Unreleased]
 
 ### Added
-- Record hook errors (`{at, event, message}`) in `.agy-last-error.json` while keeping hooks fail-open, expose them in `--status` and `--status --json` as `lastHookError`, and clear the error file on an unfiltered `--import`.
+- Record hook errors (`{at, event, message}`) in `.agy-last-error.json` while keeping hooks fail-open, and expose them in `--status` and `--status --json` as `lastHookError`. Only an unfiltered `--import` over the default brain directories that read every directory clears it, and never a record a hook wrote during that import.
 
 ### Changed
 - `README.md` trimmed to a landing page with a Quick start, a "What it writes" safety section and a Documentation table; the metrics, configuration and troubleshooting sections moved to `docs/metrics.md`, `docs/configuration.md` and `docs/troubleshooting.md`.
@@ -24,6 +24,12 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 - Truncate session titles and custom labels by Unicode code point (and drop trailing lone high surrogates from cached labels) so emoji at the cut never become `U+FFFD`.
 - Require both `hooks/band/board.ts` and `hooks/band/logo.ts` in `defaultPonytailDir` and prefer the newest stable cached Ponytail release over pre-releases so board rendering does not fall back unnecessarily.
 - Preserve an existing file's permissions (such as `0600` ledgers and session caches) in `writeAtomic` instead of widening them to the process umask on rename.
+- Keep cache entries and session metadata when a brain directory is unreadable (`EACCES`, `EIO`) instead of pruning them as if its sessions had disappeared.
+- Keep the ledger lock of a holder that is still running: a lock older than 15 s is reaped only when its process is gone or it has been held for more than 5 minutes.
+- Load custom Claude prices from an installed Ponytail that has `hooks/ponytail-band-import.js` but no `hooks/band/logo.ts`, and re-parse cached rows when the price source changes.
+- Order cached Ponytail pre-release directories by SemVer pre-release precedence (`beta2` before `beta10`).
+- A child subagent's `Stop` after its parent's `Stop` refreshes the parent row instead of adding a second, double-counted child row.
+- Import the subagent children of an empty parent (one without an answered human turn) instead of dropping them with it.
 
 ## [0.2.0] - 2026-11-16
 
