@@ -1929,10 +1929,9 @@ function handleHookPayload(payload, options = {}) {
     const tPath = resolveBestTranscriptPath(String(payload.transcriptPath));
     if (tPath) {
       const brainDir = path.dirname(path.dirname(path.dirname(path.dirname(tPath))));
-      const metaCache = withLedgerLock(ledgerDir, () => {
-        const rawCache = readJsonSafe(metaCachePath, {});
-        return isPlainObject(rawCache) ? rawCache : {};
-      });
+      // writeAtomic replaces .agy-sessions.json by rename, so a lock-free read always sees a complete file.
+      const rawMetaCache = readJsonSafe(metaCachePath, {});
+      const metaCache = isPlainObject(rawMetaCache) ? rawMetaCache : {};
       let targetId = id;
       let targetPath = tPath;
       let targetMeta = sessionMetaForStop;

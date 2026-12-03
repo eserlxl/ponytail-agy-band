@@ -3848,3 +3848,97 @@ test('handleHookPayload rolledInto handles multi-hop chains, cycles, missing anc
   assert.equal(chainCsv.length, 2);
   assert.ok(chainCsv[1].startsWith(`${chainIds[8].slice(0, 8)}-`), `expected 8-hop target ${chainIds[8]}, got ${chainCsv[1]}`);
 });
+
+test('a Stop hook takes the ledger lock at most twice', t => {
+  const tmp = makeTmpDir('pw-agy-stop-lock-count-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ponytailDir = makePonytailFixture(tmp);
+
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const repoDir = path.join(tmp, 'lock-app');
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  const parentId = 'aa111111-1111-1111-1111-111111111111';
+  const childId = 'bb222222-2222-2222-2222-222222222222';
+  const parentPath = path.join(brainDir, parentId, '.system_generated', 'logs', 'transcript.jsonl');
+  const childPath = path.join(brainDir, childId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  writeJsonl(parentPath, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:00:00Z',
+      content: '<USER_REQUEST>\nParent work with subagent\n</USER_REQUEST>',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:00Z',
+      input_tokens: 100_000,
+      cache_read_tokens: 0,
+      output_tokens: 10_000,
+      tool_calls: [{ name: 'invoke_subagent', args: {} }],
+    },
+    {
+      step_index: 2,
+      source: 'MODEL',
+      type: 'GENERIC',
+      created_at: '2026-11-15T10:01:05Z',
+      content: `Subagent launched: conversationId=${childId}`,
+    },
+  ]);
+
+  writeJsonl(childPath, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:01:01Z',
+      content: 'Subagent work',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:04Z',
+      input_tokens: 40_000,
+      cache_read_tokens: 0,
+      output_tokens: 4_000,
+      tool_calls: [],
+    },
+  ]);
+
+  let lockAcquisitions = 0;
+  const origOpenSync = fs.openSync;
+  fs.openSync = function (p, flags) {
+    if (path.basename(String(p)) === '.agy-band.lock' && flags === 'wx') {
+      lockAcquisitions++;
+    }
+    return origOpenSync.apply(this, arguments);
+  };
+  try {
+    const res = handleHookPayload(
+      {
+        hookEventName: 'Stop',
+        conversationId: parentId,
+        workspacePaths: [repoDir],
+        transcriptPath: parentPath,
+        modelName: 'gemini-4-carbon-high',
+      },
+      { ledgerDir, ponytailDir, allowTempWorkspaces: true },
+    );
+    assert.deepEqual(res, { decision: 'allow' });
+  } finally {
+    fs.openSync = origOpenSync;
+  }
+
+  assert.ok(
+    lockAcquisitions >= 1 && lockAcquisitions <= 2,
+    `expected Stop hook to acquire .agy-band.lock at most twice, got ${lockAcquisitions}`,
+  );
+  const meta = JSON.parse(fs.readFileSync(path.join(ledgerDir, '.agy-sessions.json'), 'utf8'));
+  assert.equal(meta[childId]?.rolledInto, parentId);
+});
