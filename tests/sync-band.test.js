@@ -4024,3 +4024,172 @@ test('Stop prefers transcript_full.jsonl over transcript.jsonl', t => {
   assert.equal(Number(cols[header.indexOf('tokens_total')]), 65_000);
   assert.equal(Number(cols[header.indexOf('tokens_output')]), 5_000);
 });
+
+test('steps before the first model switch bill at the previous model', t => {
+  const tmp = makeTmpDir('pw-agy-prev-model-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ponytailDir = makePonytailFixture(tmp);
+
+  const parentTranscript = path.join(tmp, 'parent.jsonl');
+  const childTranscript = path.join(tmp, 'child.jsonl');
+
+  writeJsonl(parentTranscript, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:00:00Z',
+      content: '<USER_REQUEST>\nInitial exploration turn\n</USER_REQUEST>',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:00Z',
+      input_tokens: 1_000_000,
+      cache_read_tokens: 500_000,
+      output_tokens: 100_000,
+      tool_calls: [],
+    },
+    {
+      step_index: 2,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:05:00Z',
+      content:
+        '<USER_REQUEST>\nFollow-up after model switch\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from Gemini 3.8 Flash (High) to Claude Opus 4.6. Do not mention this.\n</USER_SETTINGS_CHANGE>',
+    },
+    {
+      step_index: 3,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:06:00Z',
+      input_tokens: 400_000,
+      cache_read_tokens: 200_000,
+      output_tokens: 50_000,
+      tool_calls: [],
+    },
+  ]);
+
+  writeJsonl(childTranscript, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:01:10Z',
+      content: 'Subagent task before switch',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:20Z',
+      input_tokens: 300_000,
+      cache_read_tokens: 100_000,
+      output_tokens: 20_000,
+      tool_calls: [],
+    },
+  ]);
+
+  const stats = parseAgyTranscript(
+    parentTranscript,
+    { modelName: 'Claude Opus 4.6' },
+    [childTranscript],
+    { ponytailDir },
+  );
+  assert.ok(stats);
+
+  const expectedCost =
+    estimateStepCost('Gemini 3.8 Flash (High)', false, 1_000_000, 500_000, 100_000, ponytailDir) +
+    estimateStepCost('Gemini 3.8 Flash (High)', false, 300_000, 100_000, 20_000, ponytailDir) +
+    estimateStepCost('Claude Opus 4.6', false, 400_000, 200_000, 50_000, ponytailDir);
+  assert.ok(Math.abs(stats.costUsd - expectedCost) < 1e-9, `expected ${expectedCost}, got ${stats.costUsd}`);
+
+  // A switch from None or auto preserves meta.modelName for pre-switch steps.
+  const fromNoneTranscript = path.join(tmp, 'from-none.jsonl');
+  writeJsonl(fromNoneTranscript, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T11:00:00Z',
+      content: '<USER_REQUEST>\nPre-switch turn\n</USER_REQUEST>',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T11:01:00Z',
+      input_tokens: 1_000_000,
+      cache_read_tokens: 0,
+      output_tokens: 100_000,
+      tool_calls: [],
+    },
+    {
+      step_index: 2,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T11:05:00Z',
+      content:
+        '<USER_REQUEST>\nSwitch from None\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Claude Opus 4.6. Do not mention this.\n</USER_SETTINGS_CHANGE>',
+    },
+    {
+      step_index: 3,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T11:06:00Z',
+      input_tokens: 200_000,
+      cache_read_tokens: 0,
+      output_tokens: 20_000,
+      tool_calls: [],
+    },
+  ]);
+
+  const fromNoneStats = parseAgyTranscript(
+    fromNoneTranscript,
+    { modelName: 'Gemini 3.8 Flash (High)' },
+    [],
+    { ponytailDir },
+  );
+  const expectedFromNone =
+    estimateStepCost('Gemini 3.8 Flash (High)', false, 1_000_000, 0, 100_000, ponytailDir) +
+    estimateStepCost('Claude Opus 4.6', false, 200_000, 0, 20_000, ponytailDir);
+  assert.ok(
+    Math.abs(fromNoneStats.costUsd - expectedFromNone) < 1e-9,
+    `expected ${expectedFromNone}, got ${fromNoneStats.costUsd}`,
+  );
+
+  // Sessions without any model switch continue to bill at meta.modelName.
+  const noSwitchTranscript = path.join(tmp, 'no-switch.jsonl');
+  writeJsonl(noSwitchTranscript, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T12:00:00Z',
+      content: '<USER_REQUEST>\nSingle model turn\n</USER_REQUEST>',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T12:01:00Z',
+      input_tokens: 500_000,
+      cache_read_tokens: 100_000,
+      output_tokens: 50_000,
+      tool_calls: [],
+    },
+  ]);
+
+  const noSwitchStats = parseAgyTranscript(
+    noSwitchTranscript,
+    { modelName: 'Claude Opus 4.6' },
+    [],
+    { ponytailDir },
+  );
+  const expectedNoSwitch = estimateStepCost('Claude Opus 4.6', false, 500_000, 100_000, 50_000, ponytailDir);
+  assert.ok(
+    Math.abs(noSwitchStats.costUsd - expectedNoSwitch) < 1e-9,
+    `expected ${expectedNoSwitch}, got ${noSwitchStats.costUsd}`,
+  );
+});

@@ -587,10 +587,18 @@ function extractRawPromptText(content) {
   return (m ? m[1] : content).trim();
 }
 
+function isRealModelName(model) {
+  const s = String(model || '').trim().toLowerCase();
+  return Boolean(s && s !== 'auto' && s !== 'none');
+}
+
 function detectModelChange(content) {
   if (typeof content !== 'string') return null;
-  const m = /changed setting `Model Selection` from [^\n]+? to ([^\n<]+?)(?=\.(?:\s|$|<)|$|\n|<)/.exec(content);
-  return m ? m[1].trim() : null;
+  const m = /changed setting `Model Selection` from ([^\n<]+?) to ([^\n<]+?)(?=\.(?:\s|$|<)|$|\n|<)/.exec(content);
+  if (!m) return null;
+  const to = m[2].trim();
+  if (!to) return null;
+  return { from: m[1].trim(), to };
 }
 
 function normalizeClaudeId(model) {
@@ -858,10 +866,10 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
   const rootCounts = new Map();
   const cmdFallbackCounts = new Map();
 
-  let currentModel = meta.modelName && !['auto', 'none'].includes(String(meta.modelName).trim().toLowerCase())
-    ? String(meta.modelName).trim()
-    : '';
+  let currentModel = isRealModelName(meta.modelName) ? String(meta.modelName).trim() : '';
   const modelTimeline = [{ t: Number.NEGATIVE_INFINITY, model: currentModel }];
+  let seenModelChange = false;
+  const preSwitchSteps = [];
   let inExecPhase = false;
   const modelReplyCounts = {};
 
@@ -941,7 +949,16 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
       const content = String(r.content || '');
       const switched = detectModelChange(content);
       if (switched) {
-        currentModel = switched;
+        if (!seenModelChange) {
+          seenModelChange = true;
+          const preModel = isRealModelName(switched.from) ? switched.from : currentModel;
+          modelTimeline[0].model = preModel;
+          for (const step of preSwitchSteps) {
+            billStep(step, preModel, step.inExec, true);
+          }
+          preSwitchSteps.length = 0;
+        }
+        currentModel = switched.to;
         modelTimeline.push({ t: Number.isFinite(t) ? t : Number.NEGATIVE_INFINITY, model: currentModel });
       }
       if (!firstHumanName) firstHumanName = extractPromptTitle(content);
@@ -958,7 +975,17 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
 
     if (r.type === 'PLANNER_RESPONSE' || r.type === 'CHECKPOINT') {
       if (r.type === 'PLANNER_RESPONSE') hasReply = true;
-      billStep(r, currentModel, inExecPhase, true);
+      if (!seenModelChange) {
+        // The model before the first switch is known only once that switch is read.
+        preSwitchSteps.push({
+          input_tokens: r.input_tokens || 0,
+          cache_read_tokens: r.cache_read_tokens || 0,
+          output_tokens: r.output_tokens || 0,
+          inExec: inExecPhase,
+        });
+      } else {
+        billStep(r, currentModel, inExecPhase, true);
+      }
 
       const tcs = Array.isArray(r.tool_calls) ? r.tool_calls : [];
       inExecPhase = updatePhaseFromTools(tcs, inExecPhase);
@@ -1027,6 +1054,12 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
 
   if (!hasHuman || !hasReply || !Number.isFinite(startedMs)) return null;
 
+  if (!seenModelChange) {
+    for (const step of preSwitchSteps) {
+      billStep(step, currentModel, step.inExec, true);
+    }
+  }
+
   // Include child subagent transcripts in token and estimated cost totals.
   for (const childPath of childTranscriptPaths || []) {
     if (!childPath || !fs.existsSync(childPath)) continue;
@@ -1042,7 +1075,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
       if (sr.type === 'USER_INPUT') {
         subExec = false;
         const switched = detectModelChange(String(sr.content || ''));
-        if (switched) subModel = switched;
+        if (switched) subModel = switched.to;
       } else if (sr.type === 'SYSTEM_MESSAGE' && String(sr.content || '').includes('[plan review]')) {
         subExec = false;
       }
