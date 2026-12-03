@@ -18,6 +18,7 @@ const {
   compareCacheVersions,
   discoverChildIds,
   estimateStepCost,
+  findSessionTranscript,
   formatBoardModel,
   formatImportText,
   formatStatusText,
@@ -5506,4 +5507,151 @@ test('git root discovery asks Git about a stray .git directory without HEAD', t 
   // Git rejects an empty .git directory, so the walk must not treat it as a repository root.
   assert.equal(gitCache.get(sub), null);
   assert.equal(fs.readFileSync(gitLog, 'utf8').trim().split('\n').length, 1);
+});
+
+test('import and Stop roll up parent and child sessions across brain dirs', t => {
+  const tmp = makeTmpDir('pw-agy-cross-brain-rollup-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const brainA = path.join(tmp, 'brain-a');
+  const brainB = path.join(tmp, 'brain-b');
+  const ledgerDir = path.join(tmp, 'band');
+  const parentId = 'aaaa1111-2222-3333-4444-555555555555';
+  const childId = 'bbbb1111-2222-3333-4444-555555555555';
+  const parentPath = path.join(brainA, parentId, '.system_generated', 'logs', 'transcript.jsonl');
+  const childPath = path.join(brainB, childId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  writeJsonl(parentPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Cross-brain parent' },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:00Z',
+      input_tokens: 100,
+      output_tokens: 10,
+      tool_calls: [{ name: 'invoke_subagent', args: {} }],
+    },
+    {
+      step_index: 2,
+      source: 'MODEL',
+      type: 'GENERIC',
+      created_at: '2026-11-15T10:01:01Z',
+      content: `Subagent launched: conversationId=${childId}`,
+    },
+  ]);
+  const childRecords = [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:01:02Z', content: 'Cross-brain child' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:01:03Z', input_tokens: 50, output_tokens: 5 },
+  ];
+  writeJsonl(childPath, childRecords);
+
+  const prevBrainEnv = process.env.PONYTAIL_AGY_BRAIN_DIRS;
+  process.env.PONYTAIL_AGY_BRAIN_DIRS = [brainA, brainB].join(path.delimiter);
+  t.after(() => {
+    if (prevBrainEnv === undefined) delete process.env.PONYTAIL_AGY_BRAIN_DIRS;
+    else process.env.PONYTAIL_AGY_BRAIN_DIRS = prevBrainEnv;
+  });
+
+  const assertSingleParentRow = (total, output) => {
+    const csvFiles = fs.readdirSync(ledgerDir).filter(f => f.endsWith('.csv'));
+    assert.deepEqual(csvFiles, ['antigravity.csv']);
+    const rows = fs.readFileSync(path.join(ledgerDir, csvFiles[0]), 'utf8').trimEnd().split('\n');
+    assert.equal(rows.length, 2, 'ledger must hold only header + one parent row');
+    const cols = rows[1].split(',');
+    assert.ok(cols[0].startsWith(`${parentId.slice(0, 8)}-`), `expected parent row, got ${cols[0]}`);
+    assert.equal(rows.some(line => line.startsWith(`${childId.slice(0, 8)}-`)), false, 'child must not have its own row');
+    assert.deepEqual(cols.slice(7, 9), [String(total), String(output)]);
+  };
+
+  const options = { ledgerDir, ponytailDir: tmp };
+  const imported = importAllBrains(options);
+  assert.equal(imported.sessionsFound, 1);
+  assertSingleParentRow(165, 15);
+  const metaAfterImport = JSON.parse(fs.readFileSync(path.join(ledgerDir, '.agy-sessions.json'), 'utf8'));
+  assert.equal(metaAfterImport[childId]?.rolledInto, parentId);
+
+  writeJsonl(childPath, [
+    ...childRecords,
+    { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:02:00Z', content: 'Child follow-up' },
+    { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:02:01Z', input_tokens: 30, output_tokens: 3 },
+  ]);
+
+  const stopped = handleHookPayload({ hookEventName: 'Stop', conversationId: childId, transcriptPath: childPath }, options);
+  assert.deepEqual(stopped, { decision: 'allow' });
+  assertSingleParentRow(198, 18);
+  const metaAfterStop = JSON.parse(fs.readFileSync(path.join(ledgerDir, '.agy-sessions.json'), 'utf8'));
+  assert.equal(metaAfterStop[childId]?.rolledInto, parentId);
+});
+
+test('Stop and discoverChildIds resolve send_message children and newest-mtime duplicates across brain dirs', t => {
+  const tmp = makeTmpDir('pw-agy-cross-brain-lookup-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const brainA = path.join(tmp, 'brain-a');
+  const brainB = path.join(tmp, 'brain-b');
+  const stopLedgerDir = path.join(tmp, 'band-stop');
+  const importLedgerDir = path.join(tmp, 'band-import');
+  const parentId = 'cccc1111-2222-3333-4444-555555555555';
+  const childId = 'dddd1111-2222-3333-4444-555555555555';
+  const parentPath = path.join(brainA, parentId, '.system_generated', 'logs', 'transcript.jsonl');
+  const childPath = path.join(brainB, childId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  writeJsonl(parentPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Message parent' },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:00:05Z',
+      input_tokens: 200,
+      output_tokens: 20,
+      tool_calls: [{ name: 'send_message', args: { Recipient: childId } }],
+    },
+  ]);
+  writeJsonl(childPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:10Z', content: 'Message child' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:15Z', input_tokens: 80, output_tokens: 8 },
+  ]);
+
+  const prevBrainEnv = process.env.PONYTAIL_AGY_BRAIN_DIRS;
+  process.env.PONYTAIL_AGY_BRAIN_DIRS = [brainA, brainB].join(path.delimiter);
+  t.after(() => {
+    if (prevBrainEnv === undefined) delete process.env.PONYTAIL_AGY_BRAIN_DIRS;
+    else process.env.PONYTAIL_AGY_BRAIN_DIRS = prevBrainEnv;
+  });
+
+  assert.deepEqual(discoverChildIds(parentPath, parentId), [childId]);
+
+  // Duplicate session id across brain dirs resolves to the newest mtime (same as collectBrainSessions).
+  const dupId = 'eeee1111-2222-3333-4444-555555555555';
+  const dupPathA = path.join(brainA, dupId, '.system_generated', 'logs', 'transcript.jsonl');
+  const dupPathB = path.join(brainB, dupId, '.system_generated', 'logs', 'transcript.jsonl');
+  writeJsonl(dupPathA, [{ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T11:00:00Z', content: 'Old copy' }]);
+  writeJsonl(dupPathB, [{ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T11:00:00Z', content: 'New copy' }]);
+  fs.utimesSync(dupPathA, 1_700_000_000, 1_700_000_000);
+  fs.utimesSync(dupPathB, 1_700_000_100, 1_700_000_100);
+  assert.equal(findSessionTranscript(dupId, brainA), dupPathB);
+  assert.equal(collectBrainSessions().find(s => s.id === dupId)?.transcriptPath, dupPathB);
+
+  fs.utimesSync(dupPathA, 1_700_000_200, 1_700_000_200);
+  assert.equal(findSessionTranscript(dupId, brainB), dupPathA);
+  assert.equal(collectBrainSessions().find(s => s.id === dupId)?.transcriptPath, dupPathA);
+
+  // Path-traversal ids are rejected per dir.
+  assert.equal(findSessionTranscript(`../${path.basename(brainB)}/${childId}`, brainA), null);
+  assert.equal(findSessionTranscript('..', brainA), null);
+  assert.equal(findSessionTranscript('.', brainA), null);
+
+  // Parent Stop and import produce the same rolled-up parent row across brain dirs.
+  const stopOpts = { ledgerDir: stopLedgerDir, ponytailDir: tmp };
+  handleHookPayload({ hookEventName: 'Stop', conversationId: childId, transcriptPath: childPath }, stopOpts);
+  handleHookPayload({ hookEventName: 'Stop', conversationId: parentId, transcriptPath: parentPath }, stopOpts);
+  importAllBrains({ ledgerDir: importLedgerDir, ponytailDir: tmp });
+
+  const stopRows = fs.readFileSync(path.join(stopLedgerDir, 'antigravity.csv'), 'utf8').trimEnd().split('\n');
+  const importRows = fs.readFileSync(path.join(importLedgerDir, 'antigravity.csv'), 'utf8').trimEnd().split('\n');
+  assert.deepEqual(stopRows, importRows);
+  assert.equal(stopRows.length, 2);
+  assert.deepEqual(stopRows[1].split(',').slice(7, 9), ['308', '28']);
 });

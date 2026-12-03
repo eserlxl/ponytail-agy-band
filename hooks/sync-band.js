@@ -935,7 +935,7 @@ function discoverChildIds(transcriptPath, selfId, recordCache) {
     const brainDir = path.dirname(path.dirname(path.dirname(path.dirname(transcriptPath))));
     for (const cid of selfInfo.messageIds) {
       if (children.has(cid)) continue;
-      const targetPath = sessionTranscriptPath(brainDir, cid);
+      const targetPath = findSessionTranscript(cid, brainDir);
       if (!targetPath) continue;
       const targetInfo = collectChildCandidates(targetPath, cid, recordCache);
       if (!isReverseParentTarget(selfId, selfInfo.startedMs, cid, targetInfo)) {
@@ -1709,6 +1709,44 @@ function sessionTranscriptPath(brainDir, id) {
   return resolveBestTranscriptPath(path.join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl'));
 }
 
+/**
+ * Find the transcript for session `id` across `preferredBrainDir` and `defaultBrainDirs()`.
+ * Duplicate ids across brain directories resolve to the copy with the newest mtime.
+ */
+function findSessionTranscript(id, preferredBrainDir) {
+  if (typeof id !== 'string' || !id || /[/\\]/.test(id) || id === '.' || id === '..') return null;
+  const dirs = [];
+  const seenDirs = new Set();
+  const addDir = dir => {
+    if (typeof dir !== 'string' || !dir) return;
+    const resolved = path.resolve(dir);
+    if (seenDirs.has(resolved)) return;
+    seenDirs.add(resolved);
+    dirs.push(dir);
+  };
+  addDir(preferredBrainDir);
+  for (const dir of defaultBrainDirs()) addDir(dir);
+
+  let bestPath = null;
+  let bestMtimeMs = -Infinity;
+  for (const brainDir of dirs) {
+    if (!isPathInsideDir(path.join(brainDir, id), brainDir)) continue;
+    const transcriptPath = sessionTranscriptPath(brainDir, id);
+    if (!transcriptPath) continue;
+    let st;
+    try {
+      st = fs.statSync(transcriptPath);
+    } catch {
+      continue;
+    }
+    if (!bestPath || st.mtimeMs > bestMtimeMs) {
+      bestPath = transcriptPath;
+      bestMtimeMs = st.mtimeMs;
+    }
+  }
+  return bestPath;
+}
+
 function collectDescendants(rootId, getChildren) {
   const out = [];
   const seen = new Set([rootId]);
@@ -2053,14 +2091,10 @@ function importAllBrains(options = {}) {
   const removePrefixes = new Set();
   const rolledIntoById = new Map();
   for (const e of targetEntries) {
-    const rootBrainDir = path.resolve(sessions.get(e.conversationId).brainDir);
     for (const cid of e.descendantIds) {
       const cp = rowPrefix(cid);
       if (!rootPrefixes.has(cp)) removePrefixes.add(cp);
-      // shortcut: Stop only looks for the parent transcript in the child's brain directory.
-      if (path.resolve(sessions.get(cid).brainDir) === rootBrainDir) {
-        rolledIntoById.set(cid, e.conversationId);
-      }
+      rolledIntoById.set(cid, e.conversationId);
     }
   }
 
@@ -2185,11 +2219,8 @@ function handleHookPayload(payload, options = {}) {
       for (let hop = 0; hop < 8; hop++) {
         const entry = isPlainObject(metaCache[targetId]) ? metaCache[targetId] : null;
         const parentId = entry && typeof entry.rolledInto === 'string' ? entry.rolledInto.trim() : '';
-        if (!parentId || seenAncestors.has(parentId) || /[/\\]/.test(parentId) || parentId === '.' || parentId === '..') {
-          break;
-        }
-        if (!isPathInsideDir(path.join(brainDir, parentId), brainDir)) break;
-        const parentPath = sessionTranscriptPath(brainDir, parentId);
+        if (!parentId || seenAncestors.has(parentId)) break;
+        const parentPath = findSessionTranscript(parentId, brainDir);
         if (!parentPath) break;
         seenAncestors.add(parentId);
         targetId = parentId;
@@ -2198,16 +2229,21 @@ function handleHookPayload(payload, options = {}) {
       }
 
       const recordCache = new Map();
+      const resolvedTranscripts = new Map([[targetId, targetPath]]);
+      const resolveTranscript = sid => {
+        if (resolvedTranscripts.has(sid)) return resolvedTranscripts.get(sid);
+        const found = findSessionTranscript(sid, brainDir);
+        resolvedTranscripts.set(sid, found);
+        return found;
+      };
       const descendantIds = collectDescendants(targetId, pid => {
-        const p = pid === targetId
-          ? targetPath
-          : sessionTranscriptPath(brainDir, pid);
+        const p = resolveTranscript(pid);
         return p ? discoverChildIds(p, pid, recordCache) : [];
       });
       const rolledChildren = descendantIds
         .map(cid => ({
           id: cid,
-          path: sessionTranscriptPath(brainDir, cid),
+          path: resolveTranscript(cid),
         }))
         .filter(c => Boolean(c.path));
       const childPaths = rolledChildren.map(c => c.path);
@@ -2436,6 +2472,7 @@ module.exports = {
   compareCacheVersions,
   discoverChildIds,
   estimateStepCost,
+  findSessionTranscript,
   formatBoardModel,
   formatImportText,
   formatStatusText,
