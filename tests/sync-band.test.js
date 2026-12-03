@@ -4423,6 +4423,76 @@ test('a child Stop after --import refreshes the parent row', t => {
   assertParentTokens(198, 18);
 });
 
+test('a child Stop rechecks its roll-up target under the write lock', async t => {
+  const tmp = makeTmpDir('pw-agy-stop-rollup-race-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const parentId = 'aaaa1111-1111-1111-1111-111111111111';
+  const childId = 'bbbb2222-2222-2222-2222-222222222222';
+  const grandparentId = 'cccc3333-3333-3333-3333-333333333333';
+  const missingId = 'dddd4444-4444-4444-4444-444444444444';
+  const brainDir = path.join(tmp, 'brain');
+  const writeTranscript = (id, inputTokens, subagentId) => {
+    const transcriptPath = path.join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
+    writeJsonl(transcriptPath, [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Task' },
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-11-15T10:01:00Z',
+        input_tokens: inputTokens,
+        tool_calls: subagentId ? [{ name: 'invoke_subagent', args: {} }] : [],
+      },
+      ...(subagentId ? [{ step_index: 2, source: 'MODEL', type: 'GENERIC', content: `Subagent launched: conversationId=${subagentId}` }] : []),
+    ]);
+    return transcriptPath;
+  };
+  const childPath = writeTranscript(childId, 50);
+  writeTranscript(parentId, 100, childId);
+  writeTranscript(grandparentId, 200, parentId);
+
+  const cases = [
+    { name: 'refreshes the newly recorded parent', changes: [[childId, parentId]], expectedParent: parentId },
+    { name: 'defers after a second change', changes: [[childId, parentId], [parentId, grandparentId]] },
+    { name: 'defers when the newly recorded parent transcript is missing', changes: [[childId, missingId]] },
+  ];
+  for (const { name, changes, expectedParent } of cases) {
+    await t.test(name, subtest => {
+      const ledgerDir = path.join(tmp, name);
+      const metaPath = path.join(ledgerDir, '.agy-sessions.json');
+      const lockPath = path.join(ledgerDir, '.agy-band.lock');
+      const readFileSync = fs.readFileSync;
+      let applied = 0;
+      subtest.mock.method(fs, 'readFileSync', function (filePath, ...args) {
+        const snapshot = readFileSync.call(this, filePath, ...args);
+        if (filePath === metaPath && applied < changes.length && !fs.existsSync(lockPath)) {
+          const [id, rolledInto] = changes[applied++];
+          const liveMeta = JSON.parse(snapshot);
+          liveMeta[id] = { ...liveMeta[id], rolledInto };
+          fs.writeFileSync(metaPath, JSON.stringify(liveMeta), 'utf8');
+        }
+        return snapshot;
+      });
+
+      const stopped = handleHookPayload(
+        { hookEventName: 'Stop', conversationId: childId, transcriptPath: childPath },
+        { ledgerDir, ponytailDir: tmp },
+      );
+      assert.deepEqual(stopped, { decision: 'allow' });
+      assert.equal(applied, changes.length);
+      const csvFiles = fs.readdirSync(ledgerDir).filter(f => f.endsWith('.csv'));
+      assert.deepEqual(csvFiles, expectedParent ? ['antigravity.csv'] : []);
+      if (expectedParent) {
+        const [, ...rows] = fs.readFileSync(path.join(ledgerDir, csvFiles[0]), 'utf8').trimEnd().split('\n');
+        assert.equal(rows.length, 1);
+        assert.ok(rows[0].startsWith(`${expectedParent.slice(0, 8)}-`));
+        assert.equal(rows[0].split(',')[7], '150');
+      }
+    });
+  }
+});
+
 test('handleHookPayload rolledInto handles multi-hop chains, cycles, missing ancestor transcripts, hop cap, and standalone children', t => {
   const tmp = makeTmpDir('pw-agy-rolled-into-edges-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -4521,7 +4591,7 @@ test('handleHookPayload rolledInto handles multi-hop chains, cycles, missing anc
   assert.ok(chainCsv[1].startsWith(`${chainIds[8].slice(0, 8)}-`), `expected 8-hop target ${chainIds[8]}, got ${chainCsv[1]}`);
 });
 
-test('a Stop hook takes the ledger lock at most twice', t => {
+test('a Stop hook takes the ledger lock at most twice when its roll-up target is stable', t => {
   const tmp = makeTmpDir('pw-agy-stop-lock-count-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const ponytailDir = makePonytailFixture(tmp);

@@ -419,6 +419,10 @@ function readSessionMeta(filePath) {
   }
 }
 
+function rolledIntoOf(entry) {
+  return isPlainObject(entry) && typeof entry.rolledInto === 'string' ? entry.rolledInto.trim() : '';
+}
+
 function markRolledInto(meta, childId, parentId, nowMs) {
   const prev = isPlainObject(meta[childId]) ? meta[childId] : {};
   if (prev.rolledInto === parentId) return false;
@@ -2192,7 +2196,7 @@ function handleHookPayload(payload, options = {}) {
         const prev = isPlainObject(cache[id]) ? cache[id] : {};
         const prevValidCwd = prev.cwd && !isIgnoredWorkspacePath(prev.cwd, allowTemp) ? prev.cwd : '';
         const savedLabel = customLabel || (typeof prev.customLabel === 'string' ? truncateCodePoints(prev.customLabel, 120) : '');
-        const prevRolledInto = typeof prev.rolledInto === 'string' ? prev.rolledInto.trim() : '';
+        const prevRolledInto = rolledIntoOf(prev);
         const nextMeta = {
           cwd: validCwd || prevValidCwd,
           modelName: modelName && !['auto', 'none'].includes(modelName.toLowerCase()) ? modelName : prev.modelName || '',
@@ -2208,8 +2212,10 @@ function handleHookPayload(payload, options = {}) {
 
   if (event === 'Stop' && id && payload?.transcriptPath) {
     const tPath = resolveBestTranscriptPath(String(payload.transcriptPath));
-    if (tPath) {
-      const brainDir = path.dirname(path.dirname(path.dirname(path.dirname(tPath))));
+    if (!tPath) return { decision: 'allow' };
+    const brainDir = path.dirname(path.dirname(path.dirname(path.dirname(tPath))));
+    let staleTargetId;
+    for (let attempt = 0; attempt < 2; attempt++) {
       // writeAtomic replaces .agy-sessions.json by rename, so a lock-free read always sees a complete file.
       const { meta: metaCache } = readSessionMeta(metaCachePath);
       let targetId = id;
@@ -2217,8 +2223,7 @@ function handleHookPayload(payload, options = {}) {
       let targetMeta = sessionMetaForStop;
       const seenAncestors = new Set([id]);
       for (let hop = 0; hop < 8; hop++) {
-        const entry = isPlainObject(metaCache[targetId]) ? metaCache[targetId] : null;
-        const parentId = entry && typeof entry.rolledInto === 'string' ? entry.rolledInto.trim() : '';
+        const parentId = rolledIntoOf(metaCache[targetId]);
         if (!parentId || seenAncestors.has(parentId)) break;
         const parentPath = findSessionTranscript(parentId, brainDir);
         if (!parentPath) break;
@@ -2252,32 +2257,37 @@ function handleHookPayload(payload, options = {}) {
         allowTempWorkspaces: options.allowTempWorkspaces,
         recordCache,
       });
-      if (stats) {
-        const selfPrefix = rowPrefix(targetId);
-        const removePrefixes = rolledChildren
-          .map(c => rowPrefix(c.id))
-          .filter(pref => pref !== selfPrefix);
-        withLedgerLock(ledgerDir, () => {
-          let metaToWrite = null;
-          if (rolledChildren.length > 0) {
-            const { meta: cache } = readSessionMeta(metaCachePath);
-            const nowMs = Date.now();
-            let metaChanged = false;
-            for (const c of rolledChildren) {
-              if (!c.id || c.id === targetId) continue;
-              if (markRolledInto(cache, c.id, targetId, nowMs)) metaChanged = true;
-            }
-            if (metaChanged) {
-              metaToWrite = JSON.stringify(cache, null, 2);
-            }
-          }
-          upsertCsvRows(ledgerDir, [{ conversationId: targetId, project: stats.project, stats }], { removePrefixes });
-          if (metaToWrite !== null) {
-            writeAtomic(metaCachePath, metaToWrite);
-          }
-          rebuildBoardHtml(ledgerDir, ponytailDir);
-        });
-      }
+      if (!stats) break;
+
+      const selfPrefix = rowPrefix(targetId);
+      const removePrefixes = rolledChildren
+        .map(c => rowPrefix(c.id))
+        .filter(pref => pref !== selfPrefix);
+      const snapshotParentId = rolledIntoOf(metaCache[targetId]);
+      const wroteRow = withLedgerLock(ledgerDir, () => {
+        const { meta: cache } = readSessionMeta(metaCachePath);
+        const parentId = rolledIntoOf(cache[targetId]);
+        // A retry can still stop at the invalidated target if it cannot follow its parent.
+        if (parentId && !seenAncestors.has(parentId) && (parentId !== snapshotParentId || targetId === staleTargetId)) {
+          return false;
+        }
+
+        const nowMs = Date.now();
+        let metaChanged = false;
+        for (const c of rolledChildren) {
+          if (!c.id || c.id === targetId) continue;
+          if (markRolledInto(cache, c.id, targetId, nowMs)) metaChanged = true;
+        }
+        const metaToWrite = metaChanged ? JSON.stringify(cache, null, 2) : null;
+        upsertCsvRows(ledgerDir, [{ conversationId: targetId, project: stats.project, stats }], { removePrefixes });
+        if (metaToWrite !== null) {
+          writeAtomic(metaCachePath, metaToWrite);
+        }
+        rebuildBoardHtml(ledgerDir, ponytailDir);
+        return true;
+      });
+      if (wroteRow) break;
+      staleTargetId = targetId;
     }
   }
 
