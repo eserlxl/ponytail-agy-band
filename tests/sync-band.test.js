@@ -2624,6 +2624,120 @@ test('importAllBrains keeps cache and metadata when a brain dir cannot be read',
   assert.deepEqual(JSON.parse(fs.readFileSync(sessionsPath, 'utf8'))[id], meta);
 });
 
+test('brain-dir discovery failure is reported as unreadable and blocks metadata expiry and lastHookError clearing', t => {
+  const tmp = makeTmpDir('pw-agy-discovery-failure-');
+  const prevEnv = {
+    PONYTAIL_AGY_BRAIN_DIRS: process.env.PONYTAIL_AGY_BRAIN_DIRS,
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+  };
+  const origStatSync = fs.statSync;
+  const origExistsSync = fs.existsSync;
+  const origReaddirSync = fs.readdirSync;
+  const restore = () => {
+    fs.statSync = origStatSync;
+    fs.existsSync = origExistsSync;
+    fs.readdirSync = origReaddirSync;
+    for (const [key, value] of Object.entries(prevEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+  t.after(() => {
+    restore();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const ponytailDir = makePonytailFixture(tmp);
+  const ledgerDir = path.join(tmp, 'band');
+  const okBrain = path.join(tmp, 'brain-ok');
+  const eioBrain = path.join(tmp, 'brain-eio');
+  const home = path.join(tmp, 'home');
+  const gemini = path.join(home, '.gemini');
+  const geminiBrain = path.join(gemini, 'antigravity-cli', 'brain');
+  for (const dir of [ledgerDir, okBrain, eioBrain, geminiBrain]) fs.mkdirSync(dir, { recursive: true });
+
+  const sessionsPath = path.join(ledgerDir, '.agy-sessions.json');
+  const lastErrorPath = path.join(ledgerDir, '.agy-last-error.json');
+  const staleId = 'eeee5555-5555-5555-5555-555555555555';
+  const staleMeta = { cwd: tmp, customLabel: 'Stale but kept', updatedAt: Date.now() - 60_000 };
+  const lastError = { at: '2026-11-15T10:00:00.000Z', event: 'Stop', message: 'previous hook failure' };
+  const seedLedger = () => {
+    fs.writeFileSync(sessionsPath, JSON.stringify({ [staleId]: staleMeta }), 'utf8');
+    fs.writeFileSync(lastErrorPath, JSON.stringify(lastError), 'utf8');
+  };
+  const ioError = (code, p) => Object.assign(new Error(`${code}: ${p}`), { code });
+  const options = { ledgerDir, ponytailDir, sessionMetaTtlMs: 5000 };
+
+  const runScenario = ({ label, setup, expectedBrainDirs, unreadable }) => {
+    seedLedger();
+    let status;
+    let result;
+    try {
+      setup();
+      status = inspectBandStatus(options);
+      result = importAllBrains(options);
+    } finally {
+      restore();
+    }
+    assert.deepEqual(status.brainDirs, expectedBrainDirs, `${label}: status brainDirs`);
+    assert.deepEqual(status.unreadableBrainDirs, [unreadable], `${label}: status unreadableBrainDirs`);
+    assert.deepEqual(result.unreadableBrainDirs, [unreadable], `${label}: import unreadableBrainDirs`);
+    assert.ok(formatImportText(result).includes(`unreadable brain dirs: ${unreadable}`), `${label}: import text`);
+    assert.deepEqual(JSON.parse(fs.readFileSync(sessionsPath, 'utf8'))[staleId], staleMeta, `${label}: expired metadata must be kept`);
+    assert.deepEqual(JSON.parse(fs.readFileSync(lastErrorPath, 'utf8')), lastError, `${label}: lastHookError must be kept`);
+  };
+
+  // A configured brain dir whose stat fails with EIO is reported instead of silently dropped.
+  runScenario({
+    label: 'configured dir EIO',
+    setup: () => {
+      process.env.PONYTAIL_AGY_BRAIN_DIRS = [okBrain, eioBrain, path.join(tmp, 'missing')].join(path.delimiter);
+      fs.statSync = function (p, ...rest) {
+        if (path.resolve(String(p)) === eioBrain) throw ioError('EIO', p);
+        return origStatSync.call(this, p, ...rest);
+      };
+      // A real EIO also makes existsSync return false, which is why discovery must not gate on it.
+      fs.existsSync = function (p, ...rest) {
+        if (path.resolve(String(p)) === eioBrain) return false;
+        return origExistsSync.call(this, p, ...rest);
+      };
+    },
+    expectedBrainDirs: [okBrain],
+    unreadable: path.resolve(eioBrain),
+  });
+
+  // An unreadable ~/.gemini is reported; known channels that still stat cleanly are scanned.
+  runScenario({
+    label: '~/.gemini EACCES',
+    setup: () => {
+      delete process.env.PONYTAIL_AGY_BRAIN_DIRS;
+      process.env.HOME = home;
+      process.env.USERPROFILE = home;
+      fs.readdirSync = function (p, ...rest) {
+        if (path.resolve(String(p)) === gemini) throw ioError('EACCES', p);
+        return origReaddirSync.call(this, p, ...rest);
+      };
+    },
+    expectedBrainDirs: [geminiBrain],
+    unreadable: path.resolve(gemini),
+  });
+
+  // Control: the same default scan without discovery failures expires metadata and clears lastHookError.
+  seedLedger();
+  try {
+    delete process.env.PONYTAIL_AGY_BRAIN_DIRS;
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    assert.equal(inspectBandStatus(options).unreadableBrainDirs, undefined);
+    assert.deepEqual(importAllBrains(options).unreadableBrainDirs, []);
+  } finally {
+    restore();
+  }
+  assert.equal(Boolean(JSON.parse(fs.readFileSync(sessionsPath, 'utf8'))[staleId]), false);
+  assert.equal(fs.existsSync(lastErrorPath), false);
+});
+
 test('importAllBrains prunes expired absent-transcript .agy-sessions.json entries while preserving active, fresh, and scoped metadata', t => {
   const tmp = makeTmpDir('pw-agy-session-ttl-');
   const prevBrainEnv = process.env.PONYTAIL_AGY_BRAIN_DIRS;

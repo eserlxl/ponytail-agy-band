@@ -146,16 +146,35 @@ function defaultPonytailDir() {
   return candidates[0];
 }
 
-function defaultBrainDirs() {
+/** Record `p` in `unreadableDirs` unless `err` only says the path is missing. */
+function noteDiscoveryError(err, p, unreadableDirs) {
+  if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') unreadableDirs?.add(path.resolve(p));
+}
+
+/** Return true when `p` is a directory; stat failures other than a missing path go to `unreadableDirs`. */
+function isDiscoverableDir(p, unreadableDirs) {
+  // statSync directly: existsSync would hide errors such as EIO or EACCES.
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch (err) {
+    noteDiscoveryError(err, p, unreadableDirs);
+    return false;
+  }
+}
+
+/**
+ * Discover brain directories from PONYTAIL_AGY_BRAIN_DIRS or the Antigravity channels under ~/.gemini.
+ * Paths that exist but cannot be inspected are added to the optional `unreadableDirs` set
+ * so callers do not mistake a failed discovery for a complete scan.
+ */
+function defaultBrainDirs(unreadableDirs) {
   const envDirs = (process.env.PONYTAIL_AGY_BRAIN_DIRS || '').trim();
   if (envDirs) {
     const dirs = [];
     for (const raw of envDirs.split(path.delimiter)) {
       const p = raw.trim();
       if (!p) continue;
-      try {
-        if (fs.existsSync(p) && fs.statSync(p).isDirectory() && !dirs.includes(p)) dirs.push(p);
-      } catch {}
+      if (isDiscoverableDir(p, unreadableDirs) && !dirs.includes(p)) dirs.push(p);
     }
     return dirs;
   }
@@ -168,13 +187,13 @@ function defaultBrainDirs() {
       .readdirSync(geminiDir)
       .filter(name => name.startsWith('antigravity') && !knownNames.includes(name))
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  } catch {}
+  } catch (err) {
+    noteDiscoveryError(err, geminiDir, unreadableDirs);
+  }
   const dirs = [];
   for (const name of [...knownNames, ...extraNames]) {
     const p = path.join(geminiDir, name, 'brain');
-    try {
-      if (fs.existsSync(p) && fs.statSync(p).isDirectory()) dirs.push(p);
-    } catch {}
+    if (isDiscoverableDir(p, unreadableDirs)) dirs.push(p);
   }
   return dirs;
 }
@@ -1712,10 +1731,10 @@ function isPathInsideDir(childPath, parentDir) {
 
 /** Inspect configured brain directories, ledger files, and board mode without creating files or directories. */
 function inspectBandStatus(options = {}) {
+  const unreadableDirs = new Set();
   const brainDirs = Array.isArray(options.brainDirs)
     ? options.brainDirs
-    : defaultBrainDirs();
-  const unreadableDirs = new Set();
+    : defaultBrainDirs(unreadableDirs);
   const sessions = collectBrainSessions(brainDirs, unreadableDirs);
   const ledgerDir = options.ledgerDir || defaultLedgerDir();
   let csvFiles = [];
@@ -1782,7 +1801,8 @@ function isSameTranscript(cached, info) {
 function importAllBrains(options = {}) {
   const ledgerDir = options.ledgerDir || defaultLedgerDir();
   const ponytailDir = options.ponytailDir || defaultPonytailDir();
-  const brainDirs = Array.isArray(options.brainDirs) ? options.brainDirs : defaultBrainDirs();
+  const unreadableDirs = new Set();
+  const brainDirs = Array.isArray(options.brainDirs) ? options.brainDirs : defaultBrainDirs(unreadableDirs);
   const force = Boolean(options.force);
   const recordCacheMaxBytes = Number.isFinite(options.recordCacheMaxBytes) && options.recordCacheMaxBytes >= 0
     ? options.recordCacheMaxBytes
@@ -1805,7 +1825,6 @@ function importAllBrains(options = {}) {
   let cacheDirty = !fs.existsSync(importCachePath) || !hasValidImportCache;
   const lastErrorPath = path.join(ledgerDir, LAST_ERROR_FILE);
   const initialLastError = readJsonSafe(lastErrorPath, null);
-  const unreadableDirs = new Set();
   const skippedTranscripts = new Set();
   const skippedIds = new Set();
   const sessions = new Map(collectBrainSessions(brainDirs, unreadableDirs).map(s => [s.id, s]));
