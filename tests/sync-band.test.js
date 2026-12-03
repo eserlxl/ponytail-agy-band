@@ -1577,6 +1577,52 @@ test('importAllBrains and Stop open each .jsonl transcript file only once', t =>
   }
 });
 
+test('the import record cache stays within its byte budget', t => {
+  const tmp = makeTmpDir('pw-agy-record-cache-budget-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const brainDir = path.join(tmp, 'brain');
+  const options = {
+    brainDirs: [brainDir],
+    ledgerDir: path.join(tmp, 'band'),
+    ponytailDir: makePonytailFixture(tmp),
+    allowTempWorkspaces: true,
+    force: true,
+  };
+  const ids = ['11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222'];
+  const files = ids.map(id => path.join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl'));
+  for (const [index, file] of files.entries()) {
+    writeJsonl(file, [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: `Session ${index + 1}` },
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:05Z', input_tokens: 100, output_tokens: 10 },
+    ]);
+  }
+  const limitedBudget = fs.statSync(files[0]).size + 1;
+  const opens = new Map();
+  const origOpenSync = fs.openSync;
+  fs.openSync = function (p, ...args) {
+    if (String(p).endsWith('.jsonl')) opens.set(p, (opens.get(p) || 0) + 1);
+    return origOpenSync.call(this, p, ...args);
+  };
+  try {
+    for (const [budgetOptions, expectedOpens] of [
+      [{}, [1, 1]],
+      [{ recordCacheMaxBytes: limitedBudget }, [1, 2]],
+      [{ recordCacheMaxBytes: 0 }, [2, 2]],
+    ]) {
+      opens.clear();
+      const result = importAllBrains({ ...options, ...budgetOptions });
+      assert.equal(result.sessionsFound, 2);
+      assert.deepEqual(
+        files.map(file => opens.get(file)),
+        expectedOpens,
+        `unexpected opens for record cache budget ${budgetOptions.recordCacheMaxBytes ?? 'default'}`,
+      );
+    }
+  } finally {
+    fs.openSync = origOpenSync;
+  }
+});
+
 test('estimateStepCost covers Gemini and Claude tiered pricing and CLI --import runs end-to-end', t => {
   const tmp = makeTmpDir('pw-agy-tiers-cli-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

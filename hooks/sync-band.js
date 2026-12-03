@@ -1726,6 +1726,9 @@ function importAllBrains(options = {}) {
   const ponytailDir = options.ponytailDir || defaultPonytailDir();
   const brainDirs = Array.isArray(options.brainDirs) ? options.brainDirs : defaultBrainDirs();
   const force = Boolean(options.force);
+  const recordCacheMaxBytes = Number.isFinite(options.recordCacheMaxBytes) && options.recordCacheMaxBytes >= 0
+    ? options.recordCacheMaxBytes
+    : IMPORT_RECORD_CACHE_MAX_BYTES;
   const rawProjects = [
     ...(Array.isArray(options.projects) ? options.projects : []),
     ...(options.project ? [options.project] : []),
@@ -1790,7 +1793,9 @@ function importAllBrains(options = {}) {
         startedMs: Number.isFinite(cached.childCandidates.startedMs) ? cached.childCandidates.startedMs : NaN,
       });
     } else {
-      const cache = cachedTranscriptBytes + info.size <= IMPORT_RECORD_CACHE_MAX_BYTES ? recordCache : undefined;
+      const cache = recordCacheMaxBytes > 0 && cachedTranscriptBytes + info.size <= recordCacheMaxBytes
+        ? recordCache
+        : undefined;
       const previousCacheSize = recordCache.size;
       const links = collectChildCandidates(info.transcriptPath, id, cache);
       if (recordCache.size > previousCacheSize) cachedTranscriptBytes += info.size;
