@@ -3517,3 +3517,267 @@ console.log(JSON.stringify({
   assert.equal(JSON.parse(clearedImport.stdout.trim()).cachedSessions, 0);
   assert.equal(readCost(), '4.00');
 });
+
+test('a child Stop after its parent Stop refreshes the parent row', t => {
+  const tmp = makeTmpDir('pw-agy-child-stop-after-parent-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ponytailDir = makePonytailFixture(tmp);
+
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const repoDir = path.join(tmp, 'rollup-app');
+  fs.mkdirSync(repoDir, { recursive: true });
+  spawnSync('git', ['init', repoDir], { stdio: 'ignore' });
+
+  const parentId = 'aaaa1111-1111-1111-1111-111111111111';
+  const childId = 'bbbb2222-2222-2222-2222-222222222222';
+  const parentPath = path.join(brainDir, parentId, '.system_generated', 'logs', 'transcript.jsonl');
+  const childPath = path.join(brainDir, childId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  writeJsonl(parentPath, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:00:00Z',
+      content: '<USER_REQUEST>\nParent task\n</USER_REQUEST>',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:00Z',
+      input_tokens: 200_000,
+      cache_read_tokens: 100_000,
+      output_tokens: 20_000,
+      tool_calls: [{ name: 'invoke_subagent', args: {} }],
+    },
+    {
+      step_index: 2,
+      source: 'MODEL',
+      type: 'GENERIC',
+      created_at: '2026-11-15T10:01:05Z',
+      content: `Subagent launched: conversationId=${childId}`,
+    },
+  ]);
+
+  const childInitialRecords = [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:01:01Z',
+      content: 'Subagent initial work',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:04Z',
+      input_tokens: 50_000,
+      cache_read_tokens: 0,
+      output_tokens: 5_000,
+      tool_calls: [],
+    },
+  ];
+  writeJsonl(childPath, childInitialRecords);
+
+  const hookOpts = { ledgerDir, ponytailDir, allowTempWorkspaces: true };
+  handleHookPayload(
+    {
+      hookEventName: 'SessionStart',
+      conversationId: parentId,
+      workspacePaths: [repoDir],
+      modelName: 'gemini-4-carbon-high',
+      customLabel: 'Parent session',
+    },
+    hookOpts,
+  );
+  handleHookPayload(
+    {
+      hookEventName: 'SessionStart',
+      conversationId: childId,
+      workspacePaths: [repoDir],
+      modelName: 'gemini-3.8-flash-high',
+      customLabel: 'Child session',
+    },
+    hookOpts,
+  );
+
+  const parentStop = handleHookPayload(
+    {
+      hookEventName: 'Stop',
+      conversationId: parentId,
+      workspacePaths: [repoDir],
+      transcriptPath: parentPath,
+      modelName: 'auto',
+    },
+    hookOpts,
+  );
+  assert.deepEqual(parentStop, { decision: 'allow' });
+
+  const metaPath = path.join(ledgerDir, '.agy-sessions.json');
+  const readMeta = () => JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  const childMetaAfterParentStop = readMeta()[childId];
+  assert.equal(childMetaAfterParentStop.rolledInto, parentId);
+  assert.equal(childMetaAfterParentStop.cwd, repoDir);
+  assert.equal(childMetaAfterParentStop.modelName, 'gemini-3.8-flash-high');
+  assert.equal(childMetaAfterParentStop.customLabel, 'Child session');
+
+  // Later hooks on the child must carry rolledInto forward without erasing it.
+  handleHookPayload(
+    {
+      hookEventName: 'SessionStart',
+      conversationId: childId,
+      workspacePaths: [repoDir],
+      modelName: 'auto',
+    },
+    hookOpts,
+  );
+  assert.equal(readMeta()[childId].rolledInto, parentId);
+
+  // Extend the child transcript with one more answered step, then run the child's Stop.
+  writeJsonl(childPath, [
+    ...childInitialRecords,
+    {
+      step_index: 2,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:02:00Z',
+      content: 'Follow-up subagent work',
+    },
+    {
+      step_index: 3,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:02:10Z',
+      input_tokens: 30_000,
+      cache_read_tokens: 10_000,
+      output_tokens: 4_000,
+      tool_calls: [],
+    },
+  ]);
+
+  const childStop = handleHookPayload(
+    {
+      hookEventName: 'Stop',
+      conversationId: childId,
+      transcriptPath: childPath,
+      modelName: 'auto',
+    },
+    hookOpts,
+  );
+  assert.deepEqual(childStop, { decision: 'allow' });
+
+  const csvFiles = fs.readdirSync(ledgerDir).filter(f => f.endsWith('.csv'));
+  assert.deepEqual(csvFiles, ['rollup-app.csv']);
+  const lines = fs.readFileSync(path.join(ledgerDir, 'rollup-app.csv'), 'utf8').trim().split('\n');
+  assert.equal(lines.length, 2, 'ledger must hold only header + one parent row');
+
+  const cols = lines[1].split(',');
+  assert.ok(cols[0].startsWith(`${parentId.slice(0, 8)}-`), `expected parent row, got ${cols[0]}`);
+  assert.equal(cols[2], 'rollup-app');
+  assert.equal(cols[3], 'Parent session');
+  assert.equal(cols[7], String(320_000 + 55_000 + 44_000));
+  assert.equal(cols[8], String(20_000 + 5_000 + 4_000));
+  assert.equal(cols[15], 'Agy · Gemini 4 Carbon');
+  assert.equal(readMeta()[childId].rolledInto, parentId);
+});
+
+test('handleHookPayload rolledInto handles multi-hop chains, cycles, missing ancestor transcripts, hop cap, and standalone children', t => {
+  const tmp = makeTmpDir('pw-agy-rolled-into-edges-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ponytailDir = makePonytailFixture(tmp);
+
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const hookOpts = { ledgerDir, ponytailDir, allowTempWorkspaces: true };
+  const makeTranscript = (id, inputTokens, childId) => {
+    const tp = path.join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
+    const records = [
+      {
+        step_index: 0,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        created_at: '2026-11-15T10:00:00Z',
+        content: `<USER_REQUEST>\nSession ${id.slice(0, 8)}\n</USER_REQUEST>`,
+      },
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-11-15T10:00:10Z',
+        input_tokens: inputTokens,
+        cache_read_tokens: 0,
+        output_tokens: 10,
+        tool_calls: childId ? [{ name: 'invoke_subagent', args: {} }] : [],
+      },
+    ];
+    if (childId) {
+      records.push({
+        step_index: 2,
+        source: 'MODEL',
+        type: 'GENERIC',
+        created_at: '2026-11-15T10:00:12Z',
+        content: `Subagent launched: conversationId=${childId}`,
+      });
+    }
+    writeJsonl(tp, records);
+    return tp;
+  };
+
+  // 1. Standalone child never rolled up gets its own row.
+  const soloId = '10000000-0000-0000-0000-000000000001';
+  const soloPath = makeTranscript(soloId, 100);
+  handleHookPayload({ hookEventName: 'Stop', conversationId: soloId, transcriptPath: soloPath }, hookOpts);
+  let csv = fs.readFileSync(path.join(ledgerDir, 'antigravity.csv'), 'utf8').trim().split('\n');
+  assert.equal(csv.length, 2);
+  assert.ok(csv[1].startsWith(`${soloId.slice(0, 8)}-`));
+
+  // 2. Missing ancestor transcript stops following and falls back to the stopping child.
+  const orphanChildId = '20000000-0000-0000-0000-000000000002';
+  const missingParentId = '29999999-0000-0000-0000-000000000002';
+  const orphanPath = makeTranscript(orphanChildId, 200);
+  const metaPath = path.join(ledgerDir, '.agy-sessions.json');
+  const writeMeta = obj => {
+    fs.mkdirSync(ledgerDir, { recursive: true });
+    fs.writeFileSync(metaPath, JSON.stringify(obj, null, 2), 'utf8');
+  };
+  writeMeta({
+    [orphanChildId]: { cwd: '', modelName: '', rolledInto: missingParentId, updatedAt: Date.now() },
+  });
+  handleHookPayload({ hookEventName: 'Stop', conversationId: orphanChildId, transcriptPath: orphanPath }, hookOpts);
+  csv = fs.readFileSync(path.join(ledgerDir, 'antigravity.csv'), 'utf8').trim().split('\n');
+  assert.ok(csv.some(line => line.startsWith(`${orphanChildId.slice(0, 8)}-`)));
+  assert.equal(csv.some(line => line.startsWith(`${missingParentId.slice(0, 8)}-`)), false);
+
+  // 3. Cycle in rolledInto terminates cleanly without hanging.
+  const cycA = '30000000-0000-0000-0000-000000000003';
+  const cycB = '31111111-0000-0000-0000-000000000003';
+  const cycAPath = makeTranscript(cycA, 300);
+  makeTranscript(cycB, 400);
+  writeMeta({
+    [cycA]: { cwd: '', modelName: '', rolledInto: cycB, updatedAt: Date.now() },
+    [cycB]: { cwd: '', modelName: '', rolledInto: cycA, updatedAt: Date.now() },
+  });
+  handleHookPayload({ hookEventName: 'Stop', conversationId: cycA, transcriptPath: cycAPath }, hookOpts);
+  csv = fs.readFileSync(path.join(ledgerDir, 'antigravity.csv'), 'utf8').trim().split('\n');
+  assert.ok(csv.some(line => line.startsWith(`${cycB.slice(0, 8)}-`)));
+
+  // 4. Multi-hop chain stops at 8 hops (node 0 -> ... -> node 8, never reaching node 9).
+  const chainLedger = path.join(tmp, 'band-chain');
+  const chainOpts = { ledgerDir: chainLedger, ponytailDir, allowTempWorkspaces: true };
+  const chainIds = Array.from({ length: 10 }, (_, i) => `4000000${i}-0000-0000-0000-000000000004`);
+  const chainPaths = chainIds.map((cid, i) => makeTranscript(cid, 100 + i));
+  const chainMeta = {};
+  for (let i = 0; i < 9; i++) {
+    chainMeta[chainIds[i]] = { cwd: '', modelName: '', rolledInto: chainIds[i + 1], updatedAt: Date.now() };
+  }
+  chainMeta[chainIds[9]] = { cwd: '', modelName: '', updatedAt: Date.now() };
+  fs.mkdirSync(chainLedger, { recursive: true });
+  fs.writeFileSync(path.join(chainLedger, '.agy-sessions.json'), JSON.stringify(chainMeta, null, 2), 'utf8');
+  handleHookPayload({ hookEventName: 'Stop', conversationId: chainIds[0], transcriptPath: chainPaths[0] }, chainOpts);
+  const chainCsv = fs.readFileSync(path.join(chainLedger, 'antigravity.csv'), 'utf8').trim().split('\n');
+  assert.equal(chainCsv.length, 2);
+  assert.ok(chainCsv[1].startsWith(`${chainIds[8].slice(0, 8)}-`), `expected 8-hop target ${chainIds[8]}, got ${chainCsv[1]}`);
+});
