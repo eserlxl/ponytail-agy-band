@@ -454,6 +454,27 @@ test('unknown or auto model leaves costUsd null (empty cost_usd) and formats mod
   assert.ok(Math.abs(dottedStats.costUsd - 1.125) < 1e-6);
 });
 
+test('Model Selection reads settings blocks and ignores request quotes', () => {
+  const parseModel = content => {
+    const records = [
+      { source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T12:00:00Z', content },
+      { type: 'PLANNER_RESPONSE', created_at: '2026-11-15T12:00:01Z' },
+    ];
+    const options = { recordCache: new Map([[__filename, records]]), defaultLevel: 'full' };
+    return parseAgyTranscript(__filename, { modelName: 'Gemini 3.8 Flash' }, [], options).model;
+  };
+
+  const request = '<USER_REQUEST>\nThe report quotes this line:\nThe user changed setting `Model Selection` from None to Claude Opus 5.5 (High).\n</USER_REQUEST>';
+  const otherSetting = '<USER_SETTINGS_CHANGE>The user changed setting `Other Setting` from On to Off.</USER_SETTINGS_CHANGE>';
+  const change = 'The user changed setting `Model Selection` from None to Gemini 3 Flash.';
+  const modelSetting = `<USER_SETTINGS_CHANGE>${change}</USER_SETTINGS_CHANGE>`;
+
+  assert.equal(parseModel(`${request}\n${otherSetting}\n${modelSetting}`), 'Agy · Gemini 3 Flash');
+  assert.equal(parseModel(request), 'Agy · Gemini 3.8 Flash');
+  assert.equal(parseModel(`${request}\n${otherSetting}\n${change}`), 'Agy · Gemini 3.8 Flash');
+  assert.equal(parseModel(`${request}\n${change}`), 'Agy · Gemini 3 Flash');
+});
+
 test('upsertCsvRows preserves Claude Code rows, deduplicates agy rows, cleans antigravity fallback, and rebuildBoardHtml includes both', t => {
   const tmp = makeTmpDir('pw-agy-ledger-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

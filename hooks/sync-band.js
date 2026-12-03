@@ -637,7 +637,10 @@ function isRealModelName(model) {
 
 function detectModelChange(content) {
   if (typeof content !== 'string') return null;
-  const m = /changed setting `Model Selection` from ([^\n<]+?) to ([^\n<]+?)(?=\.(?:\s|$|<)|$|\n|<)/.exec(content);
+  const outsideRequest = content.replace(/<USER_REQUEST>[\s\S]*?<\/USER_REQUEST>/g, '\n');
+  const settingsBlocks = outsideRequest.match(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/g);
+  const changeText = settingsBlocks ? settingsBlocks.join('\n') : outsideRequest;
+  const m = /changed setting `Model Selection` from ([^\n<]+?) to ([^\n<]+?)(?=\.(?:\s|$|<)|$|\n|<)/.exec(changeText);
   if (!m) return null;
   const to = m[2].trim();
   if (!to) return null;
