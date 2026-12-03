@@ -6,7 +6,7 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 
 ### Added
 - Record hook errors (`{at, event, message}`) in `.agy-last-error.json` while keeping hooks fail-open, and expose them in `--status` and `--status --json` as `lastHookError`. Only an unfiltered `--import` over the default brain directories that read every directory clears it, and never a record a hook wrote during that import.
-- Name unreadable brain directories in `--status` (`unreadableBrainDirs`, only when present) and `--import` (`unreadableBrainDirs` in `--json`, an `unreadable brain dirs:` line in text), and show `(<n> from cache)` after the parsed count in the `--import` text summary.
+- Name unreadable brain directories in `--status` (`unreadableBrainDirs`, only when present) and `--import` (`unreadableBrainDirs` in `--json`, an `unreadable brain dirs:` line in text), and show `(<n> from cache)` after the found count in the `--import` text summary.
 
 ### Changed
 - `README.md` trimmed to a landing page with a Quick start, a "What it writes" safety section and a Documentation table; the metrics, configuration and troubleshooting sections moved to `docs/metrics.md`, `docs/configuration.md` and `docs/troubleshooting.md`.
@@ -38,8 +38,8 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 - Price Claude `(Thinking)` and `-thinking` variants like their base model instead of leaving the session's cost blank, and label dated (`-YYYYMMDD`) and Fable Claude ids correctly.
 - `--import` records `rolledInto` for the children it rolls into a parent, so a later child `Stop` refreshes the parent row instead of adding a double-counted child row.
 - Scan every `~/.gemini/antigravity*/brain` directory, not only `antigravity-cli`, `antigravity` and `antigravity-ide`.
-- Bound a first or `--force` import's memory: the shared transcript record cache holds at most 64 MiB of transcripts and drops each session tree once parsed (a 600 MB synthetic brain peaked at 281 MB instead of 843 MB).
-- Never rewrite `.agy-sessions.json` after a failed read (EIO, EACCES); the hook or import aborts before writing metadata, CSVs or the import cache.
+- Limit memory during a first or `--force` import. The shared transcript record cache holds 64 MiB of transcripts by default (`importAllBrains` option `recordCacheMaxBytes`) and drops each session tree once parsed (a 600 MB synthetic brain peaked at 281 MB instead of 843 MB).
+- A failed read of `.agy-sessions.json` (EIO, EACCES) never causes the file to be rewritten from that read. The hook or import stops before any later metadata, CSV or import-cache write.
 
 ## [0.2.0] - 2026-11-16
 

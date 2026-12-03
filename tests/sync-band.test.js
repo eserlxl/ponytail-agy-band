@@ -1666,7 +1666,7 @@ test('estimateStepCost covers Gemini and Claude tiered pricing and CLI --import 
     },
   );
   assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stdout, /ponytail-agy-band import: 1 agy session\(s\) parsed \(0 from cache\), 1 row\(s\) updated, 1 total task\(s\)/);
+  assert.match(res.stdout, /ponytail-agy-band import: 1 agy session\(s\) found \(0 from cache\), 1 row\(s\) updated, 1 total task\(s\)/);
   assert.doesNotMatch(res.stdout, /unreadable brain dirs/);
   assert.ok(fs.existsSync(path.join(ledgerDir, 'cli-import-repo.csv')));
   assert.ok(fs.existsSync(path.join(ledgerDir, 'board.html')));
@@ -3494,7 +3494,7 @@ test('status and import name unreadable brain dirs', t => {
   assert.equal(importJson.sessionsFound, 1);
   assert.equal(importJson.cachedSessions, 0);
   const importText = formatImportText(importRes);
-  assert.match(importText, /1 agy session\(s\) parsed \(0 from cache\)/);
+  assert.match(importText, /1 agy session\(s\) found \(0 from cache\)/);
   assert.ok(importText.split('\n').includes(`unreadable brain dirs: ${blocked}`));
 
   // A readable status omits the field.
@@ -3507,7 +3507,7 @@ test('status and import name unreadable brain dirs', t => {
     { env: { ...process.env, PONYTAIL_AGY_ALLOW_TEMP: '1' }, encoding: 'utf8', timeout: 15000 },
   );
   assert.equal(warm.status, 0, warm.stderr);
-  const fromCache = warm.stdout.match(/parsed \((\d+) from cache\)/);
+  const fromCache = warm.stdout.match(/found \((\d+) from cache\)/);
   assert.ok(fromCache, warm.stdout);
   assert.ok(Number(fromCache[1]) > 0, warm.stdout);
   assert.doesNotMatch(warm.stdout, /unreadable brain dirs/);

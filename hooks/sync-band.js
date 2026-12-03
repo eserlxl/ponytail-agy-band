@@ -2150,7 +2150,7 @@ function formatStatusText(status) {
 function formatImportText(res) {
   const unreadable = Array.isArray(res.unreadableBrainDirs) ? res.unreadableBrainDirs : [];
   return [
-    `ponytail-agy-band import: ${res.sessionsFound} agy session(s) parsed (${res.cachedSessions} from cache), ${res.rowsUpdated} row(s) updated, ${res.totalBoardTasks} total task(s) on ${res.boardFile}`,
+    `ponytail-agy-band import: ${res.sessionsFound} agy session(s) found (${res.cachedSessions} from cache), ${res.rowsUpdated} row(s) updated, ${res.totalBoardTasks} total task(s) on ${res.boardFile}`,
     ...(unreadable.length > 0 ? [`unreadable brain dirs: ${unreadable.join(', ')}`] : []),
   ].join('\n') + '\n';
 }

@@ -18,7 +18,7 @@ Run the importer bundled with this plugin. Use `--force` to bypass the increment
 node --no-warnings ~/.gemini/config/plugins/ponytail-agy-band/hooks/sync-band.js --import --json
 ```
 
-Report the number of sessions parsed and rows updated, and link the path in `boardFile` from the importer's JSON output. The default path is `~/.config/ponytail/band/board.html`, and `boardFile` reflects any override such as `PONYTAIL_BAND_DIR`.
+Report the number of sessions found and rows updated, and link the path in `boardFile` from the importer's JSON output. The default path is `~/.config/ponytail/band/board.html`, and `boardFile` reflects any override such as `PONYTAIL_BAND_DIR`.
 
 Run `--status` as a separate, read-only environment check.
 
