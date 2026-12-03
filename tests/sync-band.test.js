@@ -3246,7 +3246,7 @@ test('Chain A regressions: empty brainDirs, non-object JSON recovery, child CSV 
   assert.ok(humanStatus.stdout.includes('boardCompileError:'));
 });
 
-test('manifest versions stay in lockstep and scripts/bump-version.sh handles bumps, dry-run, guards, --gate, and rollback', () => {
+test('manifest versions stay in lockstep and scripts/bump-version.sh handles bumps, dry-run, guards, --gate, rollback, and --tag', () => {
   const BUMP_SCRIPT = path.join(PLUGIN_ROOT, 'scripts', 'bump-version.sh');
   const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
@@ -3341,6 +3341,12 @@ test('manifest versions stay in lockstep and scripts/bump-version.sh handles bum
         setup: {},
         error: 'option -m requires a note, got option --gate',
       },
+      {
+        args: ['patch', '-m', '--tag'],
+        setup: {},
+        error: 'option -m requires a note, got option --tag',
+      },
+      { args: ['patch', '--tag'], setup: {}, error: 'bump-version: --tag needs a git work tree' },
       { args: ['patch', 'minor'], setup: {} },
       { args: ['1.2'], setup: {} },
       { args: ['0.1.0'], setup: {} },
@@ -3517,6 +3523,48 @@ fs.renameSync = (source, destination) => {
     for (const [file, original] of originalFiles) {
       assert.deepEqual(fs.readFileSync(path.join(rollbackFx.dir, file)), original, `${file} bytes changed`);
     }
+
+    // 7. --tag commits the three files and creates an annotated tag; it refuses an existing tag.
+    // The fixture repository ignores the user's git config, so no signing key or identity is needed.
+    const gitEnv = {
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.invalid',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.invalid',
+    };
+    const tagFx = makeFixture();
+    const git = (...args) => {
+      const res = spawnSync('git', args, { cwd: tagFx.dir, encoding: 'utf8', env: { ...process.env, ...gitEnv } });
+      assert.equal(res.status, 0, res.stderr);
+      return res.stdout.trim();
+    };
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'init');
+
+    const tagDry = tagFx.run(['patch', '--tag', '--dry-run'], gitEnv);
+    assert.equal(tagDry.status, 0, tagDry.stderr);
+    assert.match(tagDry.stdout, /would commit "Release 0\.1\.1" and tag v0\.1\.1/);
+    assert.equal(git('tag', '-l'), '');
+
+    const tagRes = tagFx.run(['patch', '--tag'], gitEnv);
+    assert.equal(tagRes.status, 0, tagRes.stderr);
+    assert.equal(JSON.parse(tagFx.readState().pluginRaw).version, '0.1.1');
+    assert.equal(git('log', '-1', '--format=%s'), 'Release 0.1.1');
+    assert.deepEqual(git('show', '--name-only', '--format=', 'HEAD').split('\n').sort(),
+      ['CHANGELOG.md', 'package.json', 'plugin.json']);
+    assert.equal(git('cat-file', '-t', 'v0.1.1'), 'tag');
+    assert.equal(git('rev-parse', 'v0.1.1^{commit}'), git('rev-parse', 'HEAD'));
+    assert.equal(git('status', '--porcelain'), '');
+
+    git('tag', '-a', '-m', 'taken', 'v0.1.2');
+    const beforeTaken = tagFx.readState();
+    const takenRes = tagFx.run(['patch', '--tag'], gitEnv);
+    assert.equal(takenRes.status, 1);
+    assert.match(takenRes.stderr, /tag v0\.1\.2 already exists/);
+    assert.equal(tagFx.readState().pluginRaw, beforeTaken.pluginRaw);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

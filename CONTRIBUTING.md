@@ -19,7 +19,7 @@ Contributions to `ponytail-agy-band` are welcome under the terms of the [GNU Gen
    agy plugin validate .
    ```
 4. **No user-specific paths:** keep absolute local home paths out of tracked files (use `os.homedir()` or `~/` in docs); `npm test` verifies this, along with the JSON manifests.
-5. **Bump versions in lockstep:** use `./scripts/bump-version.sh <major|minor|patch|X.Y.Z> [--dry-run] [--gate]` when cutting a release so `plugin.json`, `package.json`, and `CHANGELOG.md` stay synchronized.
+5. **Bump versions in lockstep:** use `./scripts/bump-version.sh <major|minor|patch|X.Y.Z> [--dry-run] [--gate] [--tag]` when cutting a release so `plugin.json`, `package.json`, and `CHANGELOG.md` stay synchronized. With `--tag` it also commits those three files as `Release X.Y.Z` and creates the annotated tag `vX.Y.Z` (signed when `tag.gpgSign` or `commit.gpgSign` is set); it refuses an existing tag before writing anything and never pushes.
 
 ## Pull Requests
 

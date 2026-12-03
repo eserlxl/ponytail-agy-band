@@ -3,10 +3,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Bump the plugin version in lockstep across plugin.json, package.json, and CHANGELOG.md.
-# Updates files atomically and rolls back on failure; it does not create a git commit or tag.
+# Updates files atomically and rolls back on failure. With --tag it also commits the three files as
+# "Release X.Y.Z" and creates the annotated tag vX.Y.Z; it never pushes.
 #
 # Usage:
-#   scripts/bump-version.sh <major|minor|patch|X.Y.Z> [-m|--message "changelog note"] [--dry-run] [--gate]
+#   scripts/bump-version.sh <major|minor|patch|X.Y.Z> [-m|--message "changelog note"] [--dry-run] [--gate] [--tag]
 
 set -euo pipefail
 export LC_ALL=C
@@ -15,7 +16,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT_NAME="$(basename "$0")"
 
 usage() {
-  echo "Usage: ${SCRIPT_NAME} <major|minor|patch|X.Y.Z> [-m|--message \"changelog note\"] [--dry-run] [--gate]"
+  echo "Usage: ${SCRIPT_NAME} <major|minor|patch|X.Y.Z> [-m|--message \"changelog note\"] [--dry-run] [--gate] [--tag]"
 }
 
 BUMP=""
@@ -23,6 +24,7 @@ NOTE=""
 HAS_NOTE=0
 DRY_RUN=""
 GATE=""
+TAG=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,7 +39,7 @@ while [ $# -gt 0 ]; do
         exit 1
       fi
       case "$2" in
-        --dry-run|--gate|-m|--message|-h|--help)
+        --dry-run|--gate|--tag|-m|--message|-h|--help)
           echo "option $1 requires a note, got option $2" >&2
           usage >&2
           exit 1
@@ -53,6 +55,10 @@ while [ $# -gt 0 ]; do
       ;;
     --gate)
       GATE=1
+      shift
+      ;;
+    --tag)
+      TAG=1
       shift
       ;;
     -*)
@@ -74,6 +80,11 @@ done
 
 if [ -z "$BUMP" ]; then
   usage >&2
+  exit 1
+fi
+
+if [ -n "$TAG" ] && [ "$(git -C "$ROOT" rev-parse --is-inside-work-tree 2>/dev/null || true)" != "true" ]; then
+  echo "bump-version: --tag needs a git work tree" >&2
   exit 1
 fi
 
@@ -99,13 +110,14 @@ if [ -z "$DRY_RUN" ] && [ "${ALLOW_DIRTY:-0}" != "1" ]; then
   fi
 fi
 
-exec node - "$ROOT" "$BUMP" "$NOTE" "$HAS_NOTE" "${DRY_RUN:-0}" <<'JS'
+node - "$ROOT" "$BUMP" "$NOTE" "$HAS_NOTE" "${DRY_RUN:-0}" "${TAG:-0}" <<'JS'
 'use strict';
 
 const fs = require('node:fs');
 const path = require('node:path');
 
-const [root, bump, note, hasNoteArg, dryRunArg] = process.argv.slice(2);
+const [root, bump, note, hasNoteArg, dryRunArg, tagArg] = process.argv.slice(2);
+const tag = tagArg === '1';
 const hasUserNote = hasNoteArg === '1';
 const dryRun = dryRunArg === '1';
 
@@ -382,7 +394,9 @@ if (dryRun) {
   process.stdout.write(
     `dry-run: ${currentDisplay} -> ${newVersion} (files not modified)\n` +
       `  would update plugin.json -> ${newVersion}\n` +
-      `  would update package.json -> ${newVersion}\n\n` +
+      `  would update package.json -> ${newVersion}\n` +
+      (tag ? `  would commit "Release ${newVersion}" and tag v${newVersion}\n` : '') +
+      '\n' +
       `Would add to CHANGELOG.md:\n${preview}\n`,
   );
   process.exit(0);
@@ -398,6 +412,12 @@ const updates = [
 ];
 
 const written = [];
+if (tag) {
+  const existing = require('node:child_process').spawnSync(
+    'git', ['-C', root, 'rev-parse', '-q', '--verify', `refs/tags/v${newVersion}`], { stdio: 'ignore' });
+  if (existing.status === 0) fail(`bump-version: tag v${newVersion} already exists`);
+}
+
 try {
   for (const [targetPath, content, mode] of updates) {
     atomicWriteFile(targetPath, content, mode);
@@ -424,6 +444,20 @@ process.stdout.write(
     `  updated plugin.json\n` +
     `  updated package.json\n` +
     `  changelog entry added (${date})\n\n` +
-    `Next: review the diff, commit, then refresh/reinstall in Antigravity (agy plugin install .).\n`,
+    (tag ? '' : `Next: review the diff, commit, then refresh/reinstall in Antigravity (agy plugin install .).\n`),
 );
 JS
+
+if [ -n "$TAG" ] && [ -z "$DRY_RUN" ]; then
+  VERSION="$(node -p 'require(process.argv[1]).version' "$ROOT/package.json")"
+  git -C "$ROOT" commit -q -m "Release $VERSION" -- plugin.json package.json CHANGELOG.md
+  # Sign the tag when the repository signs its commits or tags.
+  TAG_MODE=-a
+  if [ "$(git -C "$ROOT" config --bool tag.gpgSign || true)" = "true" ] ||
+     [ "$(git -C "$ROOT" config --bool commit.gpgSign || true)" = "true" ]; then
+    TAG_MODE=-s
+  fi
+  git -C "$ROOT" tag "$TAG_MODE" -m "Release $VERSION" "v$VERSION"
+  echo "Committed \"Release $VERSION\" and tagged v$VERSION."
+  echo "Next: git push origin HEAD v$VERSION, then refresh/reinstall in Antigravity (agy plugin install .)."
+fi

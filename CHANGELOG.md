@@ -5,6 +5,7 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 ## [Unreleased]
 
 ### Added
+- `scripts/bump-version.sh --tag` commits the bumped `plugin.json`, `package.json` and `CHANGELOG.md` as `Release X.Y.Z` and creates the annotated tag `vX.Y.Z` (signed when the repository signs commits or tags); it refuses an existing tag and never pushes.
 - `--import` reports `staleSkipped` (and a text line) for session trees whose transcripts changed between parsing and the write; those rows are left to the `Stop` that wrote them.
 
 ### Changed
