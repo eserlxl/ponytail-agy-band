@@ -4,7 +4,7 @@ Contributions to `ponytail-agy-band` are welcome under the terms of the [GNU Gen
 
 ## Prerequisites
 
-- **Node.js `>= 22.6.0`** (uses built-in `module.stripTypeScriptTypes` and `node:test`)
+- **Node.js 22.13+ on the 22.x line, 23.2+ on the 23.x line, or 24 or later**. The test suite needs `module.stripTypeScriptTypes` to exercise Ponytail board rendering. The hook itself runs on Node.js `>= 22.6.0`.
 - **Antigravity CLI (`agy`)** if validating the plugin layout locally
 
 ## Development Workflow

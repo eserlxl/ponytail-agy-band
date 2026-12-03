@@ -1,21 +1,27 @@
 ---
 name: ponytail-agy-import
 description: >
-  Import past and active Antigravity (agy) sessions into Ponytail's local Board
-  (~/.config/ponytail/band/board.html). Use when the user asks to refresh the
-  ponytail board/dashboard with agy sessions or runs /ponytail-agy-import.
+  Import past and active Antigravity (agy) sessions into Ponytail's local Board.
+  Use when the user asks to refresh the Ponytail board or dashboard with agy
+  sessions or runs /ponytail-agy-import.
 ---
 
 # Ponytail Agy Board Import
 
-Syncs Antigravity (`agy`) conversation logs (`~/.gemini/antigravity*/brain/`) into Ponytail's per-project CSV ledgers (`~/.config/ponytail/band/*.csv`) and rebuilds `~/.config/ponytail/band/board.html` without overwriting Claude Code entries.
+Syncs Antigravity (`agy`) conversation logs (`~/.gemini/antigravity*/brain/`) into Ponytail's per-project CSV ledgers and rebuilds `board.html` in the ledger directory without overwriting Claude Code entries.
 
 ## Command
 
-Run the importer bundled with this plugin (pass `--force` to bypass the incremental transcript cache, `--project <name>` to filter projects, `--json` for machine-readable output, `--status` for a read-only environment check, or `--help` for all options):
+Run the importer bundled with this plugin. Use `--force` to bypass the incremental transcript cache, `--project <name>` to filter projects, or `--help` to see all options.
 
 ```bash
-node --no-warnings ~/.gemini/config/plugins/ponytail-agy-band/hooks/sync-band.js --import
+node --no-warnings ~/.gemini/config/plugins/ponytail-agy-band/hooks/sync-band.js --import --json
 ```
 
-Report how many sessions were imported or updated and link `~/.config/ponytail/band/board.html` for the user.
+Report the number of sessions parsed and rows updated, and link the path in `boardFile` from the importer's JSON output. The default path is `~/.config/ponytail/band/board.html`, and `boardFile` reflects any override such as `PONYTAIL_BAND_DIR`.
+
+Run `--status` as a separate, read-only environment check.
+
+```bash
+node --no-warnings ~/.gemini/config/plugins/ponytail-agy-band/hooks/sync-band.js --status
+```

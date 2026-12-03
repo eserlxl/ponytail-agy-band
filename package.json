@@ -42,6 +42,7 @@
     "plugin.json",
     "LICENSE",
     "README.md",
+    "CONTRIBUTING.md",
     "CHANGELOG.md"
   ]
 }

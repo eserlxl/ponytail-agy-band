@@ -3,7 +3,7 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](./LICENSE)
 [![Node.js >= 22.6.0](https://img.shields.io/badge/node-%3E%3D22.6.0-339933.svg)](https://nodejs.org/)
 
-Companion Antigravity (`agy`) telemetry plugin for [Ponytail](https://github.com/DietrichGebert/ponytail)'s local Board (`~/.config/ponytail/band/board.html`).
+Companion Antigravity (`agy`) telemetry plugin for [Ponytail](https://github.com/DietrichGebert/ponytail)'s local Board, which defaults to `~/.config/ponytail/band/board.html`.
 
 Upstream Ponytail logs Claude Code sessions through its `claude-code` Band listener and `~/.claude/projects` importer. `ponytail-agy-band` stays completely separate so Ponytail upgrades never overwrite it: it captures live `agy` turns via Antigravity lifecycle hooks, backfills historical `agy` conversations into the same per-project CSV ledgers, preserves existing Claude Code rows, and rebuilds `board.html`.
 
@@ -25,7 +25,7 @@ Upstream Ponytail logs Claude Code sessions through its `claude-code` Band liste
 agy plugin install https://github.com/eserlxl/ponytail-agy-band
 ```
 
-Start a new `agy` session so the hooks load, then run `/ponytail-agy-import` once to backfill past conversations. Open `~/.config/ponytail/band/board.html` to see the Board.
+Start a new `agy` session so the hooks load, then run `/ponytail-agy-import` once to backfill past conversations. Open `~/.config/ponytail/band/board.html` (or the `boardFile` the importer reports when `PONYTAIL_BAND_DIR` moves it).
 
 ## Features
 
@@ -33,7 +33,7 @@ Start a new `agy` session so the hooks load, then run `/ponytail-agy-import` onc
 - **Historical backfill** ([`/ponytail-agy-import`](./skills/ponytail-agy-import/SKILL.md) or `--import`): scans `~/.gemini/antigravity*/brain/`, rolls child subagent transcripts up into their parent conversation, and deduplicates rows by session ID prefix.
 - **Claude + `agy` unified ledger**: updates `~/.config/ponytail/band/<project>.csv` atomically without altering existing Claude Code rows, and cleans up stale `antigravity.csv` fallback entries once a session's project resolves.
 - **Works with or without Ponytail installed**: dynamically discovers Ponytail across `.gemini/config/plugins`, `.gemini/extensions`, `.codex/plugins`, and `.claude/plugins/cache`, renders via Ponytail's `hooks/band/board.ts` when available, and falls back to a built-in standalone HTML board otherwise.
-- **Zero dependencies**: plain Node.js (`>= 22.6.0`).
+- **Zero dependencies**: plain Node.js (`>= 22.6.0`); rendering through Ponytail's `board.ts` needs `module.stripTypeScriptTypes` (Node.js 22.13+ on 22.x, 23.2+ on 23.x, or 24+), and older versions get the standalone board.
 
 ## Install
 
