@@ -400,6 +400,17 @@ function readSessionMeta(filePath) {
   }
 }
 
+function markRolledInto(meta, childId, parentId, nowMs) {
+  const prev = isPlainObject(meta[childId]) ? meta[childId] : {};
+  if (prev.rolledInto === parentId) return false;
+  meta[childId] = {
+    ...prev,
+    rolledInto: parentId,
+    updatedAt: Number.isFinite(prev.updatedAt) ? prev.updatedAt : nowMs,
+  };
+  return true;
+}
+
 /** Resolve the hooks/ponytail-band-import.js path used for Claude pricing, or null if built-ins apply. */
 function resolveClaudePriceImporter(ponytailDir) {
   const discoveredDir = ponytailDir ? null : defaultPonytailDir();
@@ -1728,6 +1739,15 @@ function isValidImportCache(cache) {
   );
 }
 
+function isSameTranscript(cached, info) {
+  return Boolean(
+    cached &&
+    cached.transcriptPath === info.transcriptPath &&
+    cached.size === info.size &&
+    cached.mtimeMs === info.mtimeMs,
+  );
+}
+
 function importAllBrains(options = {}) {
   const ledgerDir = options.ledgerDir || defaultLedgerDir();
   const ponytailDir = options.ponytailDir || defaultPonytailDir();
@@ -1786,10 +1806,7 @@ function importAllBrains(options = {}) {
   for (const [id, info] of sessions) {
     const cached = !force ? prevCacheEntries[id] : null;
     if (
-      cached &&
-      cached.transcriptPath === info.transcriptPath &&
-      cached.size === info.size &&
-      cached.mtimeMs === info.mtimeMs &&
+      isSameTranscript(cached, info) &&
       cached.childCandidates &&
       Array.isArray(cached.childCandidates.invokeIds) &&
       Array.isArray(cached.childCandidates.messageIds)
@@ -1872,9 +1889,7 @@ function importAllBrains(options = {}) {
       .join('|');
     const metaSig = JSON.stringify(sessionMeta[id] || null);
     const cached = !force ? prevCacheEntries[id] : null;
-    const rc = cached && cached.transcriptPath === info.transcriptPath && cached.size === info.size && cached.mtimeMs === info.mtimeMs
-      ? cached.rootCache
-      : null;
+    const rc = isSameTranscript(cached, info) ? cached.rootCache : null;
     const cacheValid = Boolean(
       rc &&
       rc.metaSig === metaSig &&
@@ -1951,15 +1966,8 @@ function importAllBrains(options = {}) {
           }
         }
       }
-      for (const [cid, rolledInto] of rolledIntoById) {
-        const prev = isPlainObject(latestMeta[cid]) ? latestMeta[cid] : {};
-        if (prev.rolledInto === rolledInto) continue;
-        latestMeta[cid] = {
-          ...prev,
-          rolledInto,
-          updatedAt: Number.isFinite(prev.updatedAt) ? prev.updatedAt : nowMs,
-        };
-        metaChanged = true;
+      for (const [childId, parentId] of rolledIntoById) {
+        if (markRolledInto(latestMeta, childId, parentId, nowMs)) metaChanged = true;
       }
       if (metaChanged) {
         metaToWrite = JSON.stringify(latestMeta, null, 2);
@@ -2101,15 +2109,7 @@ function handleHookPayload(payload, options = {}) {
             let metaChanged = false;
             for (const c of rolledChildren) {
               if (!c.id || c.id === targetId) continue;
-              const prev = isPlainObject(cache[c.id]) ? cache[c.id] : {};
-              if (prev.rolledInto !== targetId) {
-                cache[c.id] = {
-                  ...prev,
-                  rolledInto: targetId,
-                  updatedAt: Number.isFinite(prev.updatedAt) ? prev.updatedAt : nowMs,
-                };
-                metaChanged = true;
-              }
+              if (markRolledInto(cache, c.id, targetId, nowMs)) metaChanged = true;
             }
             if (metaChanged) {
               metaToWrite = JSON.stringify(cache, null, 2);
