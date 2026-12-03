@@ -963,6 +963,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
   };
 
   let tests = { state: 'none' };
+  let stepToolNames = [];
   let stepRunCmds = [];
   const stepResults = [];
   const legacyRunCmds = [];
@@ -1004,7 +1005,10 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
         if (entry) legacyRunCmds.push(entry);
       }
     }
-    for (const [i, content] of stepResults.entries()) {
+    for (const [i, { content, record }] of stepResults.entries()) {
+      if (paired && typeof stepToolNames[i] === 'string' && stepToolNames[i]) {
+        record.toolName = stepToolNames[i];
+      }
       const command = stepRunCmds[i];
       if (!paired || command) {
         const bg = /Tool is running as a background task with task id:\s*([^\s]+)\nTask Description:\s*([^\n]+)/.exec(content);
@@ -1023,6 +1027,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
         consumeAsyncCompletions(content);
       }
     }
+    stepToolNames = [];
     stepRunCmds = [];
     stepResults.length = 0;
   };
@@ -1065,6 +1070,12 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
       consumeAsyncCompletions(content);
     }
 
+    const record = {
+      type: r.type,
+      source: r.source,
+      t,
+      toolCalls: Array.isArray(r.tool_calls) ? r.tool_calls.map(tc => tc && tc.name) : [],
+    };
     if (r.type === 'PLANNER_RESPONSE' || r.type === 'CHECKPOINT') {
       if (r.type === 'PLANNER_RESPONSE') hasReply = true;
       if (!seenModelChange) {
@@ -1082,6 +1093,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
       const tcs = Array.isArray(r.tool_calls) ? r.tool_calls : [];
       inExecPhase = updatePhaseFromTools(tcs, inExecPhase);
       // Preserve each command's position among all the tool calls.
+      stepToolNames = record.toolCalls;
       stepRunCmds = new Array(tcs.length);
       for (const [i, tc] of tcs.entries()) {
         if (!tc || !tc.name || tc.name === 'exit_plan_mode' || tc.name === 'enter_plan_mode') continue;
@@ -1120,15 +1132,10 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
         }
       }
     } else if (r.type === 'GENERIC') {
-      stepResults.push(String(r.content || ''));
+      stepResults.push({ content: String(r.content || ''), record });
     }
 
-    records.push({
-      type: r.type,
-      source: r.source,
-      t,
-      toolCalls: Array.isArray(r.tool_calls) ? r.tool_calls.map(tc => tc && tc.name) : [],
-    });
+    records.push(record);
   }, recordCache, cacheOnMiss);
   flushStepResults();
 
@@ -1194,7 +1201,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
       prev = Number.isFinite(prev) ? Math.max(prev, step.t) : step.t;
       if (step.type === 'PLANNER_RESPONSE') {
         waitingOnUser = step.toolCalls.includes('ask_question');
-      } else if (step.type === 'GENERIC') {
+      } else if (step.type === 'GENERIC' && (!step.toolName || step.toolName === 'ask_question')) {
         waitingOnUser = false;
       }
     }

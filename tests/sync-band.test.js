@@ -333,6 +333,65 @@ test('pairs each tool result with its call when a file quotes a failing command'
   assert.equal(parseAgyTranscript(__filename, {}, [], quotedOptions).tests, '3 passed');
 });
 
+test('excludes the full user wait when ask_question is batched with other tools', () => {
+  const parse = records =>
+    parseAgyTranscript(__filename, {}, [], { recordCache: new Map([[__filename, records]]), defaultLevel: 'full' });
+
+  // Batched [read_file, ask_question]: read_file finishes at t0+1s, ask_question at t0+10m, reply at t0+10m+5s.
+  const batched = parse([
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Check file and ask' },
+    {
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:00:00Z',
+      tool_calls: [{ name: 'read_file', args: {} }, { name: 'ask_question', args: {} }],
+    },
+    { type: 'GENERIC', created_at: '2026-11-15T10:00:01Z', content: 'File contents' },
+    { type: 'GENERIC', created_at: '2026-11-15T10:10:00Z', content: 'User answer' },
+    { type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:10:05Z', tool_calls: [] },
+  ]);
+  assert.equal(batched.agentMs, 5_000);
+
+  // Reverse batch order [ask_question, read_file]: earlier read_file timestamp after ask_question does not add wait time.
+  const reversed = parse([
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Ask and check file' },
+    {
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:00:00Z',
+      tool_calls: [{ name: 'ask_question', args: {} }, { name: 'read_file', args: {} }],
+    },
+    { type: 'GENERIC', created_at: '2026-11-15T10:10:00Z', content: 'User answer' },
+    { type: 'GENERIC', created_at: '2026-11-15T10:00:01Z', content: 'File contents' },
+    { type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:10:05Z', tool_calls: [] },
+  ]);
+  assert.equal(reversed.agentMs, 5_000);
+
+  // Unbatched ask_question behavior is unchanged.
+  const unbatched = parse([
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Ask only' },
+    {
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:00:00Z',
+      tool_calls: [{ name: 'ask_question', args: {} }],
+    },
+    { type: 'GENERIC', created_at: '2026-11-15T10:10:00Z', content: 'User answer' },
+    { type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:10:05Z', tool_calls: [] },
+  ]);
+  assert.equal(unbatched.agentMs, 5_000);
+
+  // Unpaired GENERIC (result count differs from call count) falls back to clearing waitingOnUser on any GENERIC.
+  const unpaired = parse([
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Unpaired ask' },
+    {
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:00:00Z',
+      tool_calls: [{ name: 'read_file', args: {} }, { name: 'ask_question', args: {} }],
+    },
+    { type: 'GENERIC', created_at: '2026-11-15T10:10:00Z', content: 'Only one result' },
+    { type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:10:05Z', tool_calls: [] },
+  ]);
+  assert.equal(unpaired.agentMs, 5_000);
+});
+
 test('unknown or auto model leaves costUsd null (empty cost_usd) and formats model as Agy', t => {
   const tmp = makeTmpDir('pw-agy-auto-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
