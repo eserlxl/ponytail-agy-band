@@ -1796,6 +1796,54 @@ test('CLI --help/-h prints usage and --status reports diagnostics without mutati
   assert.equal(emptyDirect.conversationCount, 0);
 });
 
+test('defaultBrainDirs finds extra antigravity channels', t => {
+  const home = makeTmpDir('pw-agy-home-');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  const gemini = path.join(home, '.gemini');
+  // Extras are created as zeta, alpha, mu: neither creation nor reverse readdir order is sorted.
+  for (const name of ['antigravity-zeta', 'antigravity-cli', 'antigravity-alpha', 'antigravity', 'antigravity-ide', 'antigravity-mu']) {
+    fs.mkdirSync(path.join(gemini, name, 'brain'), { recursive: true });
+  }
+  // Entries without a brain directory, or not named antigravity*, are ignored.
+  fs.mkdirSync(path.join(gemini, 'antigravity-empty'), { recursive: true });
+  fs.mkdirSync(path.join(gemini, 'other', 'brain'), { recursive: true });
+
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  delete env.PONYTAIL_AGY_BRAIN_DIRS;
+  const res = spawnSync(
+    process.execPath,
+    ['--no-warnings', SYNC_SCRIPT, '--status', '--json', '--ledger-dir', path.join(home, 'band'), '--ponytail-dir', home],
+    { encoding: 'utf8', env },
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const st = JSON.parse(res.stdout.trim());
+  const expected = ['antigravity-cli', 'antigravity', 'antigravity-ide', 'antigravity-alpha', 'antigravity-mu', 'antigravity-zeta'].map(
+    name => path.join(gemini, name, 'brain'),
+  );
+  assert.deepEqual(st.brainDirs, expected);
+
+  // tmpfs lists names already sorted; reverse readdir for .gemini so the sort itself is exercised.
+  const origReaddirSync = fs.readdirSync;
+  const origHome = process.env.HOME;
+  const origBrainDirs = process.env.PONYTAIL_AGY_BRAIN_DIRS;
+  fs.readdirSync = function (p, ...rest) {
+    const out = origReaddirSync.call(this, p, ...rest);
+    return path.resolve(String(p)) === gemini ? [...out].reverse() : out;
+  };
+  process.env.HOME = home;
+  delete process.env.PONYTAIL_AGY_BRAIN_DIRS;
+  try {
+    assert.deepEqual(inspectBandStatus({ ledgerDir: path.join(home, 'band'), ponytailDir: home }).brainDirs, expected);
+  } finally {
+    fs.readdirSync = origReaddirSync;
+    if (origHome === undefined) delete process.env.HOME;
+    else process.env.HOME = origHome;
+    if (origBrainDirs === undefined) delete process.env.PONYTAIL_AGY_BRAIN_DIRS;
+    else process.env.PONYTAIL_AGY_BRAIN_DIRS = origBrainDirs;
+  }
+});
+
 test('sweepStaleTempFiles keeps ledger CSVs with .tmp. in the project name', t => {
   const tmp = makeTmpDir('pw-agy-sweep-ledger-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

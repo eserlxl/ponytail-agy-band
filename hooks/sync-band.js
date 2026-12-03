@@ -158,9 +158,19 @@ function defaultBrainDirs() {
     }
     return dirs;
   }
+  const geminiDir = path.join(os.homedir(), '.gemini');
+  const knownNames = ['antigravity-cli', 'antigravity', 'antigravity-ide'];
+  // Any other Antigravity channel (~/.gemini/antigravity*/brain) follows the known ones, sorted by name.
+  let extraNames = [];
+  try {
+    extraNames = fs
+      .readdirSync(geminiDir)
+      .filter(name => name.startsWith('antigravity') && !knownNames.includes(name))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  } catch {}
   const dirs = [];
-  for (const name of ['antigravity-cli', 'antigravity', 'antigravity-ide']) {
-    const p = path.join(os.homedir(), '.gemini', name, 'brain');
+  for (const name of [...knownNames, ...extraNames]) {
+    const p = path.join(geminiDir, name, 'brain');
     try {
       if (fs.existsSync(p) && fs.statSync(p).isDirectory()) dirs.push(p);
     } catch {}
