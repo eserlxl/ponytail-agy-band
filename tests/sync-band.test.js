@@ -3953,3 +3953,74 @@ test('a Stop hook takes the ledger lock at most twice', t => {
   const meta = JSON.parse(fs.readFileSync(path.join(ledgerDir, '.agy-sessions.json'), 'utf8'));
   assert.equal(meta[childId]?.rolledInto, parentId);
 });
+
+test('Stop prefers transcript_full.jsonl over transcript.jsonl', t => {
+  const tmp = makeTmpDir('pw-agy-prefer-full-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ponytailDir = makePonytailFixture(tmp);
+
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const convId = 'cc333333-4444-5555-6666-777777777777';
+  const logsDir = path.join(brainDir, convId, '.system_generated', 'logs');
+  const compactPath = path.join(logsDir, 'transcript.jsonl');
+  const fullPath = path.join(logsDir, 'transcript_full.jsonl');
+
+  writeJsonl(compactPath, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:00:00Z',
+      content: '<USER_REQUEST>\nPrefer full transcript\n</USER_REQUEST>',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:00Z',
+      input_tokens: 1_000,
+      cache_read_tokens: 0,
+      output_tokens: 100,
+      tool_calls: [],
+    },
+  ]);
+
+  writeJsonl(fullPath, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:00:00Z',
+      content: '<USER_REQUEST>\nPrefer full transcript\n</USER_REQUEST>',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:00Z',
+      input_tokens: 50_000,
+      cache_read_tokens: 10_000,
+      output_tokens: 5_000,
+      tool_calls: [],
+    },
+  ]);
+
+  const res = handleHookPayload(
+    {
+      hookEventName: 'Stop',
+      conversationId: convId,
+      transcriptPath: compactPath,
+    },
+    { ledgerDir, ponytailDir, allowTempWorkspaces: true },
+  );
+  assert.deepEqual(res, { decision: 'allow' });
+
+  const lines = fs.readFileSync(path.join(ledgerDir, 'antigravity.csv'), 'utf8').trim().split('\n');
+  assert.equal(lines.length, 2);
+  const header = lines[0].split(',');
+  const cols = lines[1].split(',');
+  assert.ok(cols[header.indexOf('key')].startsWith(`${convId.slice(0, 8)}-`));
+  assert.equal(Number(cols[header.indexOf('tokens_total')]), 65_000);
+  assert.equal(Number(cols[header.indexOf('tokens_output')]), 5_000);
+});
