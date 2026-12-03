@@ -2,6 +2,8 @@
 
 How `ponytail-agy-band` derives the tokens, turns, agent minutes, test status, cost and model label of each `agy` session row.
 
+Ledger rows use the key `<full-session-id>-<startedMs>` and are matched by the full session ID. Rows written by version 0.4.0 and earlier move to the new key on their next write.
+
 - **Tokens & Turns**: aggregates `input_tokens`, `cache_read_tokens`, and `output_tokens` across human-driven turns that receive a model response (skipping unanswered local inputs while counting slash-invoked agent turns) and adds the tokens and cost of children spawned by `invoke_subagent` or addressed by `send_message` to the parent row; turns and agent minutes count the parent conversation only.
 - **Agent Minutes**: sums step deltas capped at a 30-minute idle threshold (`IDLE_MS`) while excluding time waiting on human input (`ask_question`).
 - **Test Status**: tracks test commands (`node --test`, `pytest`, `npm test`, `cargo test`, etc., including async background completions) and flips status to `stale` if non-test source files are subsequently edited without re-running tests.

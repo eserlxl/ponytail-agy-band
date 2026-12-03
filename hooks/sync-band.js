@@ -1321,7 +1321,11 @@ function csvField(v) {
 }
 
 function rowPrefix(id) {
-  return `${id.slice(0, 8)}-`;
+  return `${id}-`;
+}
+
+function legacyRowKey(id, startedMs) {
+  return id.length > 8 && Number.isFinite(startedMs) ? `${id.slice(0, 8)}-${startedMs}` : null;
 }
 
 function formatCsvRow(conversationId, stats) {
@@ -1414,15 +1418,19 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
   return withLedgerLock(ledgerDir, () => {
     const byFile = new Map();
     const targetFileByPrefix = new Map();
-    const removeSet = options && options.removePrefixes ? new Set(options.removePrefixes) : new Set();
+    const removePrefixes = new Set(options?.removePrefixes);
+    const removeKeys = new Set(options?.removeKeys);
 
     for (const entry of entries) {
       const file = path.join(ledgerDir, `${entry.project.replace(/[^\w.-]/g, '_')}.csv`);
       if (!byFile.has(file)) byFile.set(file, []);
       byFile.get(file).push({ conversationId: entry.conversationId, stats: entry.stats });
       targetFileByPrefix.set(rowPrefix(entry.conversationId), file);
+      const legacyKey = legacyRowKey(entry.conversationId, entry.stats.startedMs);
+      if (legacyKey) removeKeys.add(legacyKey);
     }
 
+    const cleanupSiblings = targetFileByPrefix.size > 0 || removePrefixes.size > 0 || removeKeys.size > 0;
     const processedFiles = new Set();
     for (const file of byFile.keys()) {
       processedFiles.add(path.resolve(file));
@@ -1446,7 +1454,7 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
         if (path.resolve(destFile) !== siblingResolved) dropHere.add(pref);
       }
       if (!processedFiles.has(siblingResolved)) {
-        for (const rp of removeSet) dropHere.add(rp);
+        for (const rp of removePrefixes) dropHere.add(rp);
       }
       return dropHere;
     };
@@ -1463,7 +1471,7 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
       const siblingReads = new Map();
       // A sibling with a foreign header is left untouched rather than blocking the target write.
       const foreignSiblings = new Set();
-      if ((targetFileByPrefix.size > 0 || removeSet.size > 0) && fs.existsSync(ledgerDir)) {
+      if (cleanupSiblings && fs.existsSync(ledgerDir)) {
         let csvFiles = [];
         try {
           csvFiles = fs.readdirSync(ledgerDir).filter(f => f.endsWith('.csv'));
@@ -1472,7 +1480,7 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
           const siblingPath = path.join(ledgerDir, fname);
           const siblingResolved = path.resolve(siblingPath);
           if (processedFiles.has(siblingResolved)) continue;
-          if (dropPrefixesForSibling(siblingResolved).size === 0) continue;
+          if (removeKeys.size === 0 && dropPrefixesForSibling(siblingResolved).size === 0) continue;
           try {
             siblingReads.set(siblingResolved, readAndValidateLedger(siblingPath, false));
           } catch (err) {
@@ -1493,7 +1501,7 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
           if (prefixes.has(pref)) {
             if (!priorByPrefix.has(pref)) priorByPrefix.set(pref, []);
             priorByPrefix.get(pref).push(line);
-          } else if (!removeSet.has(pref)) {
+          } else if (!removePrefixes.has(pref) && !removeKeys.has(cols[0])) {
             keptLines.push(line);
           }
         }
@@ -1514,7 +1522,7 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
       }
 
       // Remove stale rows for moved sessions or rolled-up child conversations across sibling *.csv ledgers.
-      if ((targetFileByPrefix.size > 0 || removeSet.size > 0) && fs.existsSync(ledgerDir)) {
+      if (cleanupSiblings && fs.existsSync(ledgerDir)) {
         let csvFiles = [];
         try {
           csvFiles = fs.readdirSync(ledgerDir).filter(f => f.endsWith('.csv'));
@@ -1524,12 +1532,14 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
           const siblingResolved = path.resolve(siblingPath);
           if (foreignSiblings.has(siblingResolved)) continue;
           const dropHere = dropPrefixesForSibling(siblingResolved);
-          if (dropHere.size === 0) continue;
+          const isTarget = processedFiles.has(siblingResolved);
+          const removeExactKeys = !isTarget && removeKeys.size > 0;
+          if (dropHere.size === 0 && !removeExactKeys) continue;
           const { existing, rows } =
-            !processedFiles.has(siblingResolved) && siblingReads.has(siblingResolved)
+            !isTarget && siblingReads.has(siblingResolved)
               ? siblingReads.get(siblingResolved)
               : readAndValidateLedger(siblingPath, false);
-          const kept = rows.filter(cols => !dropHere.has(keyPrefix(cols[0])));
+          const kept = rows.filter(cols => !dropHere.has(keyPrefix(cols[0])) && !(removeExactKeys && removeKeys.has(cols[0])));
           if (kept.length !== rows.length) {
             if (kept.length === 0) {
               if (readLedgerText(siblingPath, true) !== existing) return siblingPath;
@@ -2134,11 +2144,16 @@ function importAllBrains(options = {}) {
       freshEntries.push(e);
     }
     const removePrefixes = new Set();
+    const removeKeys = new Set();
     const rolledIntoById = new Map();
     for (const e of freshEntries) {
       for (const cid of e.descendantIds) {
         const cp = rowPrefix(cid);
-        if (!rootPrefixes.has(cp)) removePrefixes.add(cp);
+        if (!rootPrefixes.has(cp)) {
+          removePrefixes.add(cp);
+          const legacyKey = legacyRowKey(cid, linksById.get(cid).startedMs);
+          if (legacyKey) removeKeys.add(legacyKey);
+        }
         rolledIntoById.set(cid, e.conversationId);
       }
     }
@@ -2185,7 +2200,7 @@ function importAllBrains(options = {}) {
       );
     }
     const rowsToUpsert = freshEntries.map(({ conversationId, project, stats }) => ({ conversationId, project, stats }));
-    const rowsUpdated = rowsToUpsert.length > 0 ? upsertCsvRows(ledgerDir, rowsToUpsert, { removePrefixes }) : 0;
+    const rowsUpdated = rowsToUpsert.length > 0 ? upsertCsvRows(ledgerDir, rowsToUpsert, { removePrefixes, removeKeys }) : 0;
     if (metaToWrite !== null) {
       writeAtomic(metaCachePath, metaToWrite);
     }
@@ -2300,9 +2315,16 @@ function handleHookPayload(payload, options = {}) {
       if (!stats) break;
 
       const selfPrefix = rowPrefix(targetId);
-      const removePrefixes = rolledChildren
-        .map(c => rowPrefix(c.id))
-        .filter(pref => pref !== selfPrefix);
+      const removePrefixes = [];
+      const removeKeys = [];
+      for (const child of rolledChildren) {
+        const prefix = rowPrefix(child.id);
+        if (prefix === selfPrefix) continue;
+        removePrefixes.push(prefix);
+        const { startedMs } = collectChildCandidates(child.path, child.id, recordCache);
+        const legacyKey = legacyRowKey(child.id, startedMs);
+        if (legacyKey) removeKeys.push(legacyKey);
+      }
       const snapshotParentId = rolledIntoOf(metaCache[targetId]);
       const wroteRow = withLedgerLock(ledgerDir, () => {
         const { meta: cache } = readSessionMeta(metaCachePath);
@@ -2319,7 +2341,7 @@ function handleHookPayload(payload, options = {}) {
           if (markRolledInto(cache, c.id, targetId, nowMs)) metaChanged = true;
         }
         const metaToWrite = metaChanged ? JSON.stringify(cache, null, 2) : null;
-        upsertCsvRows(ledgerDir, [{ conversationId: targetId, project: stats.project, stats }], { removePrefixes });
+        upsertCsvRows(ledgerDir, [{ conversationId: targetId, project: stats.project, stats }], { removePrefixes, removeKeys });
         if (metaToWrite !== null) {
           writeAtomic(metaCachePath, metaToWrite);
         }

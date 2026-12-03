@@ -6,6 +6,7 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 
 ### Fixed
 - Re-read and merge project ledgers when a Claude Code writer changes them outside the band lock, with up to five write attempts.
+- Key ledger rows by the full session ID so sessions that share the first eight characters keep separate rows. Migrate legacy rows by their exact key on the next write.
 
 ## [0.4.0] - 2026-12-03
 

@@ -489,12 +489,13 @@ test('upsertCsvRows preserves Claude Code rows, deduplicates agy rows, cleans an
   fs.writeFileSync(path.join(ledgerDir, 'shop.csv'), `${CSV_HEADER}\n${claudeRow}\n`, 'utf8');
 
   const convId = 'abcdef12-0000-1111-2222-333344445555';
+  const startedMs = Date.parse('2026-11-15T10:00:00Z');
   const fallbackRow =
-    'abcdef12-1763200000000,2026-11-15 10:00,antigravity,Old title,,1,1.0,1000,100,,,,,not run,full,Agy';
+    `abcdef12-${startedMs},2026-11-15 10:00,antigravity,Old title,,1,1.0,1000,100,,,,,not run,full,Agy`;
   fs.writeFileSync(path.join(ledgerDir, 'antigravity.csv'), `${CSV_HEADER}\n${fallbackRow}\n`, 'utf8');
 
   const stats = {
-    startedMs: Date.parse('2026-11-15T10:00:00Z'),
+    startedMs,
     project: 'shop',
     name: 'Add checkout validation',
     costUsd: 1.25,
@@ -648,7 +649,7 @@ test('upsertCsvRows aborts on an unreadable ledger', t => {
   const freshLines = freshCsv.trim().split('\n');
   assert.equal(freshLines.length, 2);
   assert.equal(freshLines[0], CSV_HEADER);
-  assert.ok(freshLines[1].startsWith(`fedcba98-${stats.startedMs},`));
+  assert.ok(freshLines[1].startsWith(`fedcba98-0000-1111-2222-333344445555-${stats.startedMs},`));
   assert.ok(freshLines[1].includes(',demo,Add retry guard,'));
 });
 
@@ -688,7 +689,7 @@ test('upsertCsvRows refuses a ledger with a foreign header', t => {
   // A foreign-header sibling is never rewritten, even when it holds a row of the moved session,
   // and it does not block the target ledger update.
   const movedRow =
-    'abcdef12-1700000000000,2026-11-14 09:45,foreign,Moved session,1.00,2,5.0,100000,2000,50,1,1,0,4 passed,full,Agy,meta';
+    'abcdef12-0000-1111-2222-333344445555-1700000000000,2026-11-14 09:45,foreign,Moved session,1.00,2,5.0,100000,2000,50,1,1,0,4 passed,full,Agy,meta';
   fs.appendFileSync(foreignFile, `${movedRow}\n`, 'utf8');
   const foreignWithMovedBytes = fs.readFileSync(foreignFile);
   upsertCsvRows(ledgerDir, [
@@ -698,7 +699,7 @@ test('upsertCsvRows refuses a ledger with a foreign header', t => {
   const targetLines = fs.readFileSync(targetFile, 'utf8').trim().split('\n');
   assert.equal(targetLines[0], CSV_HEADER);
   assert.ok(targetLines.includes(claudeRow));
-  assert.ok(targetLines.some(line => line.startsWith('abcdef12-')));
+  assert.ok(targetLines.some(line => line.startsWith(`abcdef12-0000-1111-2222-333344445555-${stats.startedMs},`)));
 
   // A foreign-header target is refused and left byte-identical.
   fs.writeFileSync(targetFile, originalForeignBytes);
@@ -1631,6 +1632,44 @@ test('upsertCsvRows matches short IDs, reports exact update counts, and removes 
   assert.equal(fs.existsSync(path.join(tmp, 'alpha.csv')), false);
 });
 
+test('upsertCsvRows uses the full session id in shared and separate project ledgers', t => {
+  const ledgerDir = makeTmpDir('pw-agy-full-id-');
+  t.after(() => fs.rmSync(ledgerDir, { recursive: true, force: true }));
+  const alpha = path.join(ledgerDir, 'alpha.csv');
+  const beta = path.join(ledgerDir, 'beta.csv');
+  const firstId = 'abcdef12-1111-2222-3333-444444444444';
+  const secondId = 'abcdef12-2222-3333-4444-555555555555';
+  const startedMs = Date.parse('2026-11-15T10:00:00Z');
+  const claudeRow = `abcdef12-${startedMs - 1000},2026-11-15 09:59,alpha,Claude task,,1,1.0,100,10,,,,,not run,full,claude-opus-5-5`;
+  const claudeKey = claudeRow.split(',')[0];
+  const stats = {
+    startedMs,
+    project: 'alpha',
+    name: 'First session',
+    costUsd: null,
+    turns: 1,
+    agentMs: 1000,
+    tokensTotal: 100,
+    tokensOutput: 10,
+    tests: 'not run',
+    level: 'full',
+    model: 'Agy',
+  };
+  const first = { conversationId: firstId, project: 'alpha', stats };
+  const second = { conversationId: secondId, project: 'alpha', stats: { ...stats, name: 'Second session' } };
+  const keys = file => fs.readFileSync(file, 'utf8').trimEnd().split('\n').slice(1).map(line => line.split(',')[0]);
+  fs.writeFileSync(alpha, `${CSV_HEADER}\n${claudeRow}\n`, 'utf8');
+
+  upsertCsvRows(ledgerDir, [first]);
+  upsertCsvRows(ledgerDir, [second]);
+  assert.deepEqual(keys(alpha), [claudeKey, `${firstId}-${startedMs}`, `${secondId}-${startedMs}`]);
+
+  upsertCsvRows(ledgerDir, [{ ...second, project: 'beta', stats: { ...second.stats, project: 'beta' } }]);
+  assert.deepEqual(keys(alpha), [claudeKey, `${firstId}-${startedMs}`]);
+  assert.deepEqual(keys(beta), [`${secondId}-${startedMs}`]);
+  assert.ok(fs.readFileSync(alpha, 'utf8').split('\n').includes(claudeRow));
+});
+
 test('streamJsonl skips malformed JSON lines while letting onRecord exceptions propagate', t => {
   const tmp = makeTmpDir('pw-agy-stream-err-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -1888,9 +1927,11 @@ for (const { name, mode, stop, sibling } of outsideWriterCases) {
     const changedFile = sibling ? siblingFile : targetFile;
     const triggerFile = sibling === 'rewrite' ? siblingFile : targetFile;
     const conversationId = 'abcdef12-1111-2222-3333-444444444444';
+    const startedAt = '2026-11-15T10:00:00Z';
+    const startedMs = Date.parse(startedAt);
     const transcriptPath = path.join(brainDir, conversationId, '.system_generated', 'logs', 'transcript.jsonl');
     writeJsonl(transcriptPath, [
-      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Merge ledger rows' },
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: startedAt, content: 'Merge ledger rows' },
       {
         step_index: 1,
         source: 'MODEL',
@@ -1907,7 +1948,7 @@ for (const { name, mode, stop, sibling } of outsideWriterCases) {
     const claudeRow = offset => `deadbeef-${1763200000000 + offset},2026-11-15 10:00,${claudeColumns}`;
     fs.writeFileSync(targetFile, `${CSV_HEADER}\n${sibling ? '' : `${claudeRow(0)}\n`}`, 'utf8');
     if (sibling) {
-      const moved = 'abcdef12-1763200000000,2026-11-15 10:00,antigravity,Old row,,1,1.0,100,10,,,,,not run,full,Agy';
+      const moved = `abcdef12-${startedMs},2026-11-15 10:00,antigravity,Old row,,1,1.0,100,10,,,,,not run,full,Agy`;
       const rows = sibling === 'rewrite' ? [moved, claudeRow(0)] : [moved];
       fs.writeFileSync(siblingFile, `${CSV_HEADER}\n${rows.join('\n')}\n`, 'utf8');
     }
@@ -1967,7 +2008,7 @@ for (const { name, mode, stop, sibling } of outsideWriterCases) {
     }
 
     const targetKeys = fs.readFileSync(targetFile, 'utf8').trimEnd().split('\n').slice(1).map(line => line.split(',')[0]);
-    assert.equal(targetKeys.filter(key => key.startsWith('abcdef12-')).length, mode === 'always' ? 0 : 1);
+    assert.equal(targetKeys.filter(key => key === `${conversationId}-${startedMs}`).length, mode === 'always' ? 0 : 1);
     const changedText = fs.readFileSync(changedFile, 'utf8');
     const claudeRows = changedText.split('\n').filter(line => line.startsWith('deadbeef-'));
     const appends = { append: 1, torn: 0, always: 5 }[mode];
@@ -2396,7 +2437,7 @@ test('importAllBrains imports children of a parent with no answered turn', t => 
   const rows = csv.trimEnd().split('\n');
   assert.equal(rows.length, 2);
   const [key, , project, name, cost, turns, , tokens, outputTokens] = rows[1].split(',');
-  assert.equal(key, `${childId.slice(0, 8)}-${Date.parse('2026-11-15T10:00:02Z')}`);
+  assert.equal(key, `${childId}-${Date.parse('2026-11-15T10:00:02Z')}`);
   assert.deepEqual([project, name, cost, turns, tokens, outputTokens], ['antigravity', 'Child task', '0.15', '1', '55000', '5000']);
 
   const second = importAllBrains(options);
@@ -2449,7 +2490,7 @@ test('a promoted child transcript is read once', t => {
   );
   const rows = fs.readFileSync(path.join(ledgerDir, 'antigravity.csv'), 'utf8').trimEnd().split('\n');
   assert.equal(rows.length, 2);
-  assert.equal(rows[1].split(',')[0], `${childId.slice(0, 8)}-${Date.parse('2026-11-15T10:00:02Z')}`);
+  assert.equal(rows[1].split(',')[0], `${childId}-${Date.parse('2026-11-15T10:00:02Z')}`);
 });
 
 test('importAllBrains caches unchanged transcripts across runs, invalidates on child edits, and supports --force', t => {
@@ -2611,8 +2652,8 @@ test('import skips rows whose transcripts changed after they were parsed', t => 
   assert.equal(res.rowsUpdated, 1);
   assert.match(formatImportText(res), /skipped 1 session\(s\) whose transcripts changed during import/);
   const afterFirst = csvText();
-  assert.ok(afterFirst.includes(freshId.slice(0, 8)), 'fresh root row written');
-  assert.ok(!afterFirst.includes(staleId.slice(0, 8)), 'stale root row not written');
+  assert.ok(afterFirst.includes(freshId), 'fresh root row written');
+  assert.ok(!afterFirst.includes(staleId), 'stale root row not written');
   const { meta } = readSessionMeta(path.join(ledgerDir, '.agy-sessions.json'));
   assert.equal(meta[childId]?.rolledInto, undefined, 'stale roll-up not recorded');
   const cache = JSON.parse(fs.readFileSync(path.join(ledgerDir, '.agy-import-cache.json'), 'utf8'));
@@ -2623,7 +2664,7 @@ test('import skips rows whose transcripts changed after they were parsed', t => 
   const second = importAllBrains(options);
   assert.equal(second.staleSkipped, 0);
   assert.equal(second.rowsUpdated, 1);
-  assert.ok(csvText().includes(staleId.slice(0, 8)), 'stale root imported once unchanged');
+  assert.ok(csvText().includes(staleId), 'stale root imported once unchanged');
   assert.doesNotMatch(formatImportText(second), /changed during import/);
 });
 
@@ -2809,7 +2850,7 @@ test('importAllBrains and CLI --import prune vanished cache entries per brain di
   assert.equal(Boolean(entries[idA]), false, 'vanished session in scanned brainA must be pruned');
   assert.equal(Boolean(entries[idBeta]), true);
   assert.equal(Boolean(entries[idSibling]), true, 'unscanned sibling brain-a2 must be preserved');
-  assert.ok(fs.readFileSync(path.join(ledgerDir, 'alpha.csv'), 'utf8').includes(idA.slice(0, 8)), 'CSV row must remain intact');
+  assert.ok(fs.readFileSync(path.join(ledgerDir, 'alpha.csv'), 'utf8').includes(idA), 'CSV row must remain intact');
 
   // (2) --project filtered CLI --import must preserve other projects/vanished entries.
   fs.rmSync(path.join(brainA, idBeta), { recursive: true, force: true });
@@ -2831,7 +2872,7 @@ test('importAllBrains and CLI --import prune vanished cache entries per brain di
   assert.equal(forceRes.status, 0, forceRes.stderr);
   assert.equal(JSON.parse(forceRes.stdout.trim()).sessionsFound, 0);
   assert.deepEqual(readEntries(), {});
-  assert.ok(fs.readFileSync(path.join(ledgerDir, 'beta.csv'), 'utf8').includes(idBeta.slice(0, 8)));
+  assert.ok(fs.readFileSync(path.join(ledgerDir, 'beta.csv'), 'utf8').includes(idBeta));
 });
 
 test('importAllBrains keeps cache and metadata when a brain dir cannot be read', t => {
@@ -3250,11 +3291,13 @@ test('Chain A regressions: empty brainDirs, non-object JSON recovery, child CSV 
 
   // 3. Stale standalone child CSV row written by child Stop is removed when parent rolls child up via importAllBrains.
   const parentId = 'aaaa1111-1111-1111-1111-111111111111';
-  const childId = 'bbbb2222-2222-2222-2222-222222222222';
+  const childId = 'aaaa1111-2222-2222-2222-222222222222';
+  const parentStartedAt = '2026-11-15T10:00:00Z';
+  const childStartedAt = '2026-11-15T10:00:07Z';
   const parentPath = path.join(brainDir, parentId, '.system_generated', 'logs', 'transcript.jsonl');
   const childPath = path.join(brainDir, childId, '.system_generated', 'logs', 'transcript.jsonl');
   writeJsonl(parentPath, [
-    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Parent task' },
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: parentStartedAt, content: 'Parent task' },
     {
       step_index: 1,
       source: 'MODEL',
@@ -3268,37 +3311,37 @@ test('Chain A regressions: empty brainDirs, non-object JSON recovery, child CSV 
     { step_index: 2, source: 'MODEL', type: 'GENERIC', created_at: '2026-11-15T10:00:06Z', content: `Spawned subagent conversationId="${childId}"` },
   ]);
   writeJsonl(childPath, [
-    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:07Z', content: 'Child task' },
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: childStartedAt, content: 'Child task' },
     { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:08Z', input_tokens: 50, cache_read_tokens: 0, output_tokens: 5, tool_calls: [] },
   ]);
 
-  handleHookPayload(
-    { hookEventName: 'Stop', conversationId: childId, transcriptPath: childPath },
-    { ledgerDir, ponytailDir, allowTempWorkspaces: true },
-  );
-  assert.ok(fs.existsSync(path.join(ledgerDir, 'antigravity.csv')), 'child Stop initially writes standalone row');
+  const parentStartedMs = Date.parse(parentStartedAt);
+  const childStartedMs = Date.parse(childStartedAt);
+  const legacyParent = `aaaa1111-${parentStartedMs},2026-11-15 10:00,dedup-proj,Old parent,,1,1.0,100,10,,,,,not run,full,Agy`;
+  const legacyChild = `aaaa1111-${childStartedMs},2026-11-15 10:00,antigravity,Old child,,1,1.0,50,5,,,,,not run,full,Agy`;
+  for (const [mode, rollupLedger] of [['import', ledgerDir], ['Stop', path.join(tmp, 'stop-dedup-band')]]) {
+    const opts = { ledgerDir: rollupLedger, ponytailDir, allowTempWorkspaces: true };
+    const fallbackFile = path.join(rollupLedger, 'antigravity.csv');
+    const projectFile = path.join(rollupLedger, 'dedup-proj.csv');
+    handleHookPayload({ hookEventName: 'Stop', conversationId: childId, transcriptPath: childPath }, opts);
+    assert.ok(fs.readFileSync(fallbackFile, 'utf8').includes(`${childId}-${childStartedMs},`));
+    fs.appendFileSync(fallbackFile, `${legacyChild}\n`, 'utf8');
+    fs.writeFileSync(projectFile, `${CSV_HEADER}\n${legacyParent}\n${legacyChild}\n`, 'utf8');
 
-  const rollupRes = importAllBrains({ brainDirs: [brainDir], ledgerDir, ponytailDir, allowTempWorkspaces: true });
-  assert.equal(rollupRes.sessionsFound, 1);
-  assert.equal(rollupRes.totalBoardTasks, 1, 'rolled-up child CSV row must not double-count alongside parent');
-  assert.equal(fs.existsSync(path.join(ledgerDir, 'antigravity.csv')), false, 'empty standalone fallback CSV should be removed');
-  const projCsv = fs.readFileSync(path.join(ledgerDir, 'dedup-proj.csv'), 'utf8');
-  assert.equal(projCsv.includes('bbbb2222-'), false);
+    if (mode === 'import') {
+      const result = importAllBrains({ ...opts, brainDirs: [brainDir] });
+      assert.equal(result.sessionsFound, 1);
+      assert.equal(result.totalBoardTasks, 1);
+    } else {
+      handleHookPayload({ hookEventName: 'Stop', conversationId: parentId, transcriptPath: parentPath }, opts);
+      assert.equal(rebuildBoardHtml(rollupLedger, ponytailDir).totalTasks, 1);
+    }
 
-  // Live parent Stop must also remove prior standalone child Stop CSV row without requiring --import.
-  const stopDedupLedger = path.join(tmp, 'stop-dedup-band');
-  handleHookPayload(
-    { hookEventName: 'Stop', conversationId: childId, transcriptPath: childPath },
-    { ledgerDir: stopDedupLedger, ponytailDir, allowTempWorkspaces: true },
-  );
-  assert.ok(fs.existsSync(path.join(stopDedupLedger, 'antigravity.csv')));
-  handleHookPayload(
-    { hookEventName: 'Stop', conversationId: parentId, transcriptPath: parentPath },
-    { ledgerDir: stopDedupLedger, ponytailDir, allowTempWorkspaces: true },
-  );
-  assert.equal(fs.existsSync(path.join(stopDedupLedger, 'antigravity.csv')), false, 'parent Stop should remove child fallback CSV');
-  assert.equal(rebuildBoardHtml(stopDedupLedger, ponytailDir).totalTasks, 1);
-  assert.equal(fs.readFileSync(path.join(stopDedupLedger, 'dedup-proj.csv'), 'utf8').includes('bbbb2222-'), false);
+    assert.equal(fs.existsSync(fallbackFile), false, `${mode} should remove the empty fallback ledger`);
+    const rows = fs.readFileSync(projectFile, 'utf8').trimEnd().split('\n');
+    assert.equal(rows.length, 2);
+    assert.ok(rows[1].startsWith(`${parentId}-${parentStartedMs},`));
+  }
 
   // 4. withLedgerLock releases on throw, preserves replaced .agy-band.lock token, and ignores invalid PONYTAIL_LOCK_TIMEOUT_MS.
   const lockLedger = path.join(tmp, 'lock-band');
@@ -4583,7 +4626,7 @@ test('a child Stop after its parent Stop refreshes the parent row', t => {
   assert.equal(lines.length, 2, 'ledger must hold only header + one parent row');
 
   const cols = lines[1].split(',');
-  assert.ok(cols[0].startsWith(`${parentId.slice(0, 8)}-`), `expected parent row, got ${cols[0]}`);
+  assert.ok(cols[0].startsWith(`${parentId}-`), `expected parent row, got ${cols[0]}`);
   assert.equal(cols[2], 'rollup-app');
   assert.equal(cols[3], 'Parent session');
   assert.equal(cols[7], String(320_000 + 55_000 + 44_000));
@@ -4634,7 +4677,7 @@ test('a child Stop after --import refreshes the parent row', t => {
     const rows = fs.readFileSync(path.join(ledgerDir, csvFiles[0]), 'utf8').trimEnd().split('\n');
     assert.equal(rows.length, 2, 'ledger must hold only header + one parent row');
     const cols = rows[1].split(',');
-    assert.ok(cols[0].startsWith(`${parentId.slice(0, 8)}-`), `expected parent row, got ${cols[0]}`);
+    assert.ok(cols[0].startsWith(`${parentId}-`), `expected parent row, got ${cols[0]}`);
     assert.deepEqual(cols.slice(7, 9), [String(total), String(output)]);
   };
 
@@ -4717,7 +4760,7 @@ test('a child Stop rechecks its roll-up target under the write lock', async t =>
       if (expectedParent) {
         const [, ...rows] = fs.readFileSync(path.join(ledgerDir, csvFiles[0]), 'utf8').trimEnd().split('\n');
         assert.equal(rows.length, 1);
-        assert.ok(rows[0].startsWith(`${expectedParent.slice(0, 8)}-`));
+        assert.ok(rows[0].startsWith(`${expectedParent}-`));
         assert.equal(rows[0].split(',')[7], '150');
       }
     });
@@ -4772,7 +4815,7 @@ test('handleHookPayload rolledInto handles multi-hop chains, cycles, missing anc
   handleHookPayload({ hookEventName: 'Stop', conversationId: soloId, transcriptPath: soloPath }, hookOpts);
   let csv = fs.readFileSync(path.join(ledgerDir, 'antigravity.csv'), 'utf8').trim().split('\n');
   assert.equal(csv.length, 2);
-  assert.ok(csv[1].startsWith(`${soloId.slice(0, 8)}-`));
+  assert.ok(csv[1].startsWith(`${soloId}-`));
 
   // 2. Missing ancestor transcript stops following and falls back to the stopping child.
   const orphanChildId = '20000000-0000-0000-0000-000000000002';
@@ -4788,8 +4831,8 @@ test('handleHookPayload rolledInto handles multi-hop chains, cycles, missing anc
   });
   handleHookPayload({ hookEventName: 'Stop', conversationId: orphanChildId, transcriptPath: orphanPath }, hookOpts);
   csv = fs.readFileSync(path.join(ledgerDir, 'antigravity.csv'), 'utf8').trim().split('\n');
-  assert.ok(csv.some(line => line.startsWith(`${orphanChildId.slice(0, 8)}-`)));
-  assert.equal(csv.some(line => line.startsWith(`${missingParentId.slice(0, 8)}-`)), false);
+  assert.ok(csv.some(line => line.startsWith(`${orphanChildId}-`)));
+  assert.equal(csv.some(line => line.startsWith(`${missingParentId}-`)), false);
 
   // 3. Cycle in rolledInto terminates cleanly without hanging.
   const cycA = '30000000-0000-0000-0000-000000000003';
@@ -4802,7 +4845,7 @@ test('handleHookPayload rolledInto handles multi-hop chains, cycles, missing anc
   });
   handleHookPayload({ hookEventName: 'Stop', conversationId: cycA, transcriptPath: cycAPath }, hookOpts);
   csv = fs.readFileSync(path.join(ledgerDir, 'antigravity.csv'), 'utf8').trim().split('\n');
-  assert.ok(csv.some(line => line.startsWith(`${cycB.slice(0, 8)}-`)));
+  assert.ok(csv.some(line => line.startsWith(`${cycB}-`)));
 
   // 4. Multi-hop chain stops at 8 hops (node 0 -> ... -> node 8, never reaching node 9).
   const chainLedger = path.join(tmp, 'band-chain');
@@ -4819,7 +4862,7 @@ test('handleHookPayload rolledInto handles multi-hop chains, cycles, missing anc
   handleHookPayload({ hookEventName: 'Stop', conversationId: chainIds[0], transcriptPath: chainPaths[0] }, chainOpts);
   const chainCsv = fs.readFileSync(path.join(chainLedger, 'antigravity.csv'), 'utf8').trim().split('\n');
   assert.equal(chainCsv.length, 2);
-  assert.ok(chainCsv[1].startsWith(`${chainIds[8].slice(0, 8)}-`), `expected 8-hop target ${chainIds[8]}, got ${chainCsv[1]}`);
+  assert.ok(chainCsv[1].startsWith(`${chainIds[8]}-`), `expected 8-hop target ${chainIds[8]}, got ${chainCsv[1]}`);
 });
 
 test('a Stop hook takes the ledger lock at most twice when its roll-up target is stable', t => {
@@ -4982,7 +5025,7 @@ test('Stop prefers transcript_full.jsonl over transcript.jsonl', t => {
   assert.equal(lines.length, 2);
   const header = lines[0].split(',');
   const cols = lines[1].split(',');
-  assert.ok(cols[header.indexOf('key')].startsWith(`${convId.slice(0, 8)}-`));
+  assert.ok(cols[header.indexOf('key')].startsWith(`${convId}-`));
   assert.equal(Number(cols[header.indexOf('tokens_total')]), 65_000);
   assert.equal(Number(cols[header.indexOf('tokens_output')]), 5_000);
 });
@@ -5527,9 +5570,9 @@ test('import skips an unreadable transcript tree without aborting, expiring meta
   const lastErrorPath = path.join(ledgerDir, '.agy-last-error.json');
 
   const csvLines = () => fs.readFileSync(csvPath, 'utf8').trim().split('\n');
-  const parentRowBefore = csvLines().find(l => l.startsWith(`${parentId.slice(0, 8)}-`));
+  const parentRowBefore = csvLines().find(l => l.startsWith(`${parentId}-`));
   assert.ok(parentRowBefore, 'expected initial parent row');
-  assert.equal(csvLines().some(l => l.startsWith(`${childId.slice(0, 8)}-`)), false);
+  assert.equal(csvLines().some(l => l.startsWith(`${childId}-`)), false);
 
   const readCacheEntries = () => JSON.parse(fs.readFileSync(cachePath, 'utf8')).entries;
   const parentCacheBefore = readCacheEntries()[parentId];
@@ -5577,8 +5620,8 @@ test('import skips an unreadable transcript tree without aborting, expiring meta
   assert.deepEqual(resParentFail.skippedTranscripts, [path.resolve(parentPath)]);
   assert.equal(resParentFail.sessionsFound, 1);
   assert.ok(formatImportText(resParentFail).split('\n').includes(`skipped unreadable transcripts: ${path.resolve(parentPath)}`));
-  assert.equal(csvLines().find(l => l.startsWith(`${parentId.slice(0, 8)}-`)), parentRowBefore);
-  assert.equal(csvLines().some(l => l.startsWith(`${childId.slice(0, 8)}-`)), false, 'known child must not be imported standalone');
+  assert.equal(csvLines().find(l => l.startsWith(`${parentId}-`)), parentRowBefore);
+  assert.equal(csvLines().some(l => l.startsWith(`${childId}-`)), false, 'known child must not be imported standalone');
   assert.deepEqual(readCacheEntries()[parentId], parentCacheBefore);
   assert.ok(JSON.parse(fs.readFileSync(metaPath, 'utf8'))[staleId], 'expired metadata must remain');
   assert.equal(fs.existsSync(lastErrorPath), true, 'lastHookError must remain');
@@ -5591,8 +5634,8 @@ test('import skips an unreadable transcript tree without aborting, expiring meta
   );
   assert.deepEqual(resChildFail.skippedTranscripts, [path.resolve(childPath)]);
   assert.equal(resChildFail.sessionsFound, 1);
-  assert.equal(csvLines().find(l => l.startsWith(`${parentId.slice(0, 8)}-`)), parentRowBefore);
-  assert.equal(csvLines().some(l => l.startsWith(`${childId.slice(0, 8)}-`)), false);
+  assert.equal(csvLines().find(l => l.startsWith(`${parentId}-`)), parentRowBefore);
+  assert.equal(csvLines().some(l => l.startsWith(`${childId}-`)), false);
   assert.deepEqual(readCacheEntries()[childId], childCacheBefore);
   assert.ok(JSON.parse(fs.readFileSync(metaPath, 'utf8'))[staleId]);
   assert.equal(fs.existsSync(lastErrorPath), true);
@@ -5607,7 +5650,7 @@ test('import skips an unreadable transcript tree without aborting, expiring meta
   );
   assert.deepEqual(resParseChildFail.skippedTranscripts, [path.resolve(childPath)]);
   assert.equal(resParseChildFail.sessionsFound, 1);
-  assert.equal(csvLines().find(l => l.startsWith(`${parentId.slice(0, 8)}-`)), parentRowBefore);
+  assert.equal(csvLines().find(l => l.startsWith(`${parentId}-`)), parentRowBefore);
   assert.ok(JSON.parse(fs.readFileSync(metaPath, 'utf8'))[staleId]);
   assert.equal(fs.existsSync(lastErrorPath), true);
 
@@ -5619,7 +5662,7 @@ test('import skips an unreadable transcript tree without aborting, expiring meta
   );
   assert.deepEqual(resParseNoPath.skippedTranscripts, [path.resolve(parentPath)]);
   assert.equal(resParseNoPath.sessionsFound, 1);
-  assert.equal(csvLines().find(l => l.startsWith(`${parentId.slice(0, 8)}-`)), parentRowBefore);
+  assert.equal(csvLines().find(l => l.startsWith(`${parentId}-`)), parentRowBefore);
   assert.ok(JSON.parse(fs.readFileSync(metaPath, 'utf8'))[staleId]);
   assert.equal(fs.existsSync(lastErrorPath), true);
 
@@ -5660,7 +5703,7 @@ test('import skips an unreadable transcript tree without aborting, expiring meta
     () => importAllBrains(baseOpts),
   );
   assert.deepEqual(resEmptyTree.skippedTranscripts, [path.resolve(emptyChildBadPath)]);
-  assert.equal(csvLines().some(l => l.startsWith(`${emptyChildOkId.slice(0, 8)}-`)), false, 'must not promote children of skipped tree');
+  assert.equal(csvLines().some(l => l.startsWith(`${emptyChildOkId}-`)), false, 'must not promote children of skipped tree');
 
   // 5. Once every transcript is readable again, the full import updates rows, expires metadata, and clears lastHookError.
   fs.rmSync(path.join(brainDir, emptyParentId), { recursive: true, force: true });
@@ -5670,7 +5713,7 @@ test('import skips an unreadable transcript tree without aborting, expiring meta
   const recovered = importAllBrains(baseOpts);
   assert.deepEqual(recovered.skippedTranscripts, []);
   assert.equal(recovered.sessionsFound, 2);
-  assert.match(csvLines().find(l => l.startsWith(`${parentId.slice(0, 8)}-`)) || '', /Updated parent label/);
+  assert.match(csvLines().find(l => l.startsWith(`${parentId}-`)) || '', /Updated parent label/);
   assert.equal(JSON.parse(fs.readFileSync(metaPath, 'utf8'))[staleId], undefined);
   assert.equal(fs.existsSync(lastErrorPath), false);
 });
@@ -5738,7 +5781,7 @@ test('CLI --import skips an unreadable transcript and reports it in JSON and tex
   assert.equal(textRes.status, 0, textRes.stderr);
   assert.ok(textRes.stdout.split('\n').includes(`skipped unreadable transcripts: ${resolvedBad}`), textRes.stdout);
   assert.equal(fs.existsSync(path.join(ledgerDir, 'cli-skip-repo.csv')), true);
-  assert.match(fs.readFileSync(path.join(ledgerDir, 'cli-skip-repo.csv'), 'utf8'), new RegExp(`^${okId.slice(0, 8)}-`, 'm'));
+  assert.match(fs.readFileSync(path.join(ledgerDir, 'cli-skip-repo.csv'), 'utf8'), new RegExp(`^${okId}-`, 'm'));
 
   const jsonRes = runCli(['--json']);
   assert.equal(jsonRes.status, 0, jsonRes.stderr);
@@ -5768,7 +5811,7 @@ test('a parse failure on an unreadable transcript never leaves stale root stats 
   ]);
   const run = () => importAllBrains({ brainDirs: [brainDir], ledgerDir, ponytailDir: tmp, allowTempWorkspaces: true });
   const parentRow = () => fs.readFileSync(path.join(ledgerDir, 'antigravity.csv'), 'utf8')
-    .trimEnd().split('\n').find(line => line.startsWith(parentId.slice(0, 8)));
+    .trimEnd().split('\n').find(line => line.startsWith(parentId));
 
   run();
   const before = parentRow();
@@ -5860,8 +5903,8 @@ test('import and Stop roll up parent and child sessions across brain dirs', t =>
     const rows = fs.readFileSync(path.join(ledgerDir, csvFiles[0]), 'utf8').trimEnd().split('\n');
     assert.equal(rows.length, 2, 'ledger must hold only header + one parent row');
     const cols = rows[1].split(',');
-    assert.ok(cols[0].startsWith(`${parentId.slice(0, 8)}-`), `expected parent row, got ${cols[0]}`);
-    assert.equal(rows.some(line => line.startsWith(`${childId.slice(0, 8)}-`)), false, 'child must not have its own row');
+    assert.ok(cols[0].startsWith(`${parentId}-`), `expected parent row, got ${cols[0]}`);
+    assert.equal(rows.some(line => line.startsWith(`${childId}-`)), false, 'child must not have its own row');
     assert.deepEqual(cols.slice(7, 9), [String(total), String(output)]);
   };
 

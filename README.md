@@ -30,7 +30,7 @@ Start a new `agy` session so the hooks load, then run `/ponytail-agy-import` onc
 ## Features
 
 - **Live sync via `agy` hooks** ([`hooks.json`](./hooks.json)): runs on `SessionStart` (capturing initial workspace path and model) and `Stop` (parsing the updated transcript and refreshing `board.html`).
-- **Historical backfill** ([`/ponytail-agy-import`](./skills/ponytail-agy-import/SKILL.md) or `--import`): scans `~/.gemini/antigravity*/brain/`, rolls child subagent transcripts up into their parent conversation, and deduplicates rows by session ID prefix.
+- **Historical backfill** scans `~/.gemini/antigravity*/brain/`, rolls child subagent transcripts up into their parent conversation, and deduplicates rows by full session ID. Run it with [`/ponytail-agy-import`](./skills/ponytail-agy-import/SKILL.md) or `--import`.
 - **Claude + `agy` unified ledger**: updates `~/.config/ponytail/band/<project>.csv` atomically without altering existing Claude Code rows, and cleans up stale `antigravity.csv` fallback entries once a session's project resolves.
 - **Works with or without Ponytail installed**: dynamically discovers Ponytail across `.gemini/config/plugins`, `.gemini/extensions`, `.codex/plugins`, and `.claude/plugins/cache`, renders via Ponytail's `hooks/band/board.ts` when available, and falls back to a built-in standalone HTML board otherwise.
 - **Zero dependencies**: plain Node.js (`>= 22.6.0`); rendering through Ponytail's `board.ts` needs `module.stripTypeScriptTypes` (Node.js 22.13+ on 22.x, 23.2+ on 23.x, or 24+), and older versions get the standalone board.
@@ -63,7 +63,7 @@ node --no-warnings ~/.gemini/config/plugins/ponytail-agy-band/hooks/sync-band.js
 
 Every hook run and `--import` rewrites files under the ledger directory (`$PONYTAIL_BAND_DIR`, else `$XDG_CONFIG_HOME/ponytail/band` or `~/.config/ponytail/band`):
 
-- `<project>.csv`: rewritten atomically; the session's rows (matched by the first 8 characters of its ID) are replaced, every other row, Claude Code rows included, is kept.
+- `<project>.csv` is rewritten atomically. The session's rows are matched by its full session ID and replaced; every other row, Claude Code rows included, is kept. Rows written by version 0.4.0 and earlier move to the new key on their next write.
 - Every other `*.csv` in that directory: rows of a session that resolved to another project, or of a child conversation rolled up into its parent, are **deleted**, and a CSV left with no rows is **removed** (typically the `antigravity.csv` fallback).
 - `board.html`: regenerated after each `Stop` hook that parses a transcript, and on `--import`.
 - `.agy-sessions.json`, `.agy-import-cache.json`, `.agy-band.lock`: plugin state; an unfiltered `--import` prunes sessions that no longer exist on disk.
