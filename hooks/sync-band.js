@@ -250,7 +250,16 @@ function sweepStaleTempFiles(dir, staleMs = LOCK_STALE_MS) {
   return removed;
 }
 
-function writeAtomic(filePath, content) {
+function readLedgerText(filePath, allowMissing) {
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (allowMissing && err?.code === 'ENOENT') return '';
+    throw err;
+  }
+}
+
+function writeAtomic(filePath, content, expected) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   let st;
   try {
@@ -263,7 +272,12 @@ function writeAtomic(filePath, content) {
   try {
     fs.writeFileSync(tmp, content, { encoding: 'utf8', mode });
     if (st) fs.chmodSync(tmp, mode);
+    if (expected !== undefined && readLedgerText(filePath, true) !== expected) {
+      fs.rmSync(tmp, { force: true });
+      return false;
+    }
     fs.renameSync(tmp, filePath);
+    return true;
   } catch (err) {
     try {
       fs.rmSync(tmp, { force: true });
@@ -1405,7 +1419,7 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
     for (const entry of entries) {
       const file = path.join(ledgerDir, `${entry.project.replace(/[^\w.-]/g, '_')}.csv`);
       if (!byFile.has(file)) byFile.set(file, []);
-      byFile.get(file).push(entry);
+      byFile.get(file).push({ conversationId: entry.conversationId, stats: entry.stats });
       targetFileByPrefix.set(rowPrefix(entry.conversationId), file);
     }
 
@@ -1415,15 +1429,7 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
     }
 
     const readAndValidateLedger = (filePath, allowMissing) => {
-      let existing = '';
-      try {
-        existing = fs.readFileSync(filePath, 'utf8');
-      } catch (err) {
-        if (allowMissing && err && err.code === 'ENOENT') {
-          return { existing: '', rows: [] };
-        }
-        throw err;
-      }
+      const existing = readLedgerText(filePath, allowMissing);
       const parsed = parseCsvLocal(existing);
       const headerOk = parsed.length > 0 ? parsed[0].map(csvField).join(',') === CSV_HEADER : existing.trim().length === 0;
       if (!headerOk) {
@@ -1445,95 +1451,106 @@ function upsertCsvRows(ledgerDir, entries, options = {}) {
       return dropHere;
     };
 
-    // Validate every CSV this call will touch before performing any write.
-    const targetReads = new Map();
-    for (const file of byFile.keys()) {
-      targetReads.set(file, readAndValidateLedger(file, true));
-    }
+    // A later conflict can restart the pass after some target rows were written.
+    const updatedEntries = new Set();
+    const writePass = () => {
+      // Validate every CSV in this pass before performing any write.
+      const targetReads = new Map();
+      for (const file of byFile.keys()) {
+        targetReads.set(file, readAndValidateLedger(file, true));
+      }
 
-    const siblingReads = new Map();
-    // A sibling with a foreign header is left untouched rather than blocking the target write.
-    const foreignSiblings = new Set();
-    if ((targetFileByPrefix.size > 0 || removeSet.size > 0) && fs.existsSync(ledgerDir)) {
-      let csvFiles = [];
-      try {
-        csvFiles = fs.readdirSync(ledgerDir).filter(f => f.endsWith('.csv'));
-      } catch {}
-      for (const fname of csvFiles) {
-        const siblingPath = path.join(ledgerDir, fname);
-        const siblingResolved = path.resolve(siblingPath);
-        if (processedFiles.has(siblingResolved)) continue;
-        if (dropPrefixesForSibling(siblingResolved).size === 0) continue;
+      const siblingReads = new Map();
+      // A sibling with a foreign header is left untouched rather than blocking the target write.
+      const foreignSiblings = new Set();
+      if ((targetFileByPrefix.size > 0 || removeSet.size > 0) && fs.existsSync(ledgerDir)) {
+        let csvFiles = [];
         try {
-          siblingReads.set(siblingResolved, readAndValidateLedger(siblingPath, false));
-        } catch (err) {
-          if (err.code !== 'EFOREIGNHEADER') throw err;
-          foreignSiblings.add(siblingResolved);
-        }
-      }
-    }
-
-    let updated = 0;
-    for (const [file, items] of byFile) {
-      const { existing, rows: existingRows } = targetReads.get(file);
-      const prefixes = new Set(items.map(it => rowPrefix(it.conversationId)));
-      const priorByPrefix = new Map();
-      const keptLines = [];
-      for (const cols of existingRows) {
-        const pref = keyPrefix(cols[0]);
-        const line = cols.map(csvField).join(',');
-        if (prefixes.has(pref)) {
-          if (!priorByPrefix.has(pref)) priorByPrefix.set(pref, []);
-          priorByPrefix.get(pref).push(line);
-        } else if (!removeSet.has(pref)) {
-          keptLines.push(line);
-        }
-      }
-      const newLines = [];
-      for (const it of items) {
-        const pref = rowPrefix(it.conversationId);
-        const line = formatCsvRow(it.conversationId, it.stats);
-        newLines.push(line);
-        const prev = priorByPrefix.get(pref);
-        if (!prev || prev.length !== 1 || prev[0] !== line) {
-          updated++;
-        }
-      }
-      const nextText = [CSV_HEADER, ...keptLines, ...newLines].join('\n') + '\n';
-      if (nextText !== existing) {
-        writeAtomic(file, nextText);
-      }
-    }
-
-    // Remove stale rows for moved sessions or rolled-up child conversations across sibling *.csv ledgers.
-    if ((targetFileByPrefix.size > 0 || removeSet.size > 0) && fs.existsSync(ledgerDir)) {
-      let csvFiles = [];
-      try {
-        csvFiles = fs.readdirSync(ledgerDir).filter(f => f.endsWith('.csv'));
-      } catch {}
-      for (const fname of csvFiles) {
-        const siblingPath = path.join(ledgerDir, fname);
-        const siblingResolved = path.resolve(siblingPath);
-        if (foreignSiblings.has(siblingResolved)) continue;
-        const dropHere = dropPrefixesForSibling(siblingResolved);
-        if (dropHere.size === 0) continue;
-        const { rows } =
-          !processedFiles.has(siblingResolved) && siblingReads.has(siblingResolved)
-            ? siblingReads.get(siblingResolved)
-            : readAndValidateLedger(siblingPath, false);
-        const kept = rows.filter(cols => !dropHere.has(keyPrefix(cols[0])));
-        if (kept.length !== rows.length) {
-          if (kept.length === 0) {
-            fs.rmSync(siblingPath, { force: true });
-          } else {
-            const text = [CSV_HEADER, ...kept.map(c => c.map(csvField).join(','))].join('\n') + '\n';
-            writeAtomic(siblingPath, text);
+          csvFiles = fs.readdirSync(ledgerDir).filter(f => f.endsWith('.csv'));
+        } catch {}
+        for (const fname of csvFiles) {
+          const siblingPath = path.join(ledgerDir, fname);
+          const siblingResolved = path.resolve(siblingPath);
+          if (processedFiles.has(siblingResolved)) continue;
+          if (dropPrefixesForSibling(siblingResolved).size === 0) continue;
+          try {
+            siblingReads.set(siblingResolved, readAndValidateLedger(siblingPath, false));
+          } catch (err) {
+            if (err.code !== 'EFOREIGNHEADER') throw err;
+            foreignSiblings.add(siblingResolved);
           }
         }
       }
-    }
 
-    return updated;
+      for (const [file, items] of byFile) {
+        const { existing, rows: existingRows } = targetReads.get(file);
+        const prefixes = new Set(items.map(it => rowPrefix(it.conversationId)));
+        const priorByPrefix = new Map();
+        const keptLines = [];
+        for (const cols of existingRows) {
+          const pref = keyPrefix(cols[0]);
+          const line = cols.map(csvField).join(',');
+          if (prefixes.has(pref)) {
+            if (!priorByPrefix.has(pref)) priorByPrefix.set(pref, []);
+            priorByPrefix.get(pref).push(line);
+          } else if (!removeSet.has(pref)) {
+            keptLines.push(line);
+          }
+        }
+        const newLines = [];
+        const changedItems = [];
+        for (const it of items) {
+          const pref = rowPrefix(it.conversationId);
+          const line = formatCsvRow(it.conversationId, it.stats);
+          newLines.push(line);
+          const prev = priorByPrefix.get(pref);
+          if (!prev || prev.length !== 1 || prev[0] !== line) {
+            changedItems.push(it);
+          }
+        }
+        const nextText = [CSV_HEADER, ...keptLines, ...newLines].join('\n') + '\n';
+        if (nextText !== existing && !writeAtomic(file, nextText, existing)) return file;
+        for (const item of changedItems) updatedEntries.add(item);
+      }
+
+      // Remove stale rows for moved sessions or rolled-up child conversations across sibling *.csv ledgers.
+      if ((targetFileByPrefix.size > 0 || removeSet.size > 0) && fs.existsSync(ledgerDir)) {
+        let csvFiles = [];
+        try {
+          csvFiles = fs.readdirSync(ledgerDir).filter(f => f.endsWith('.csv'));
+        } catch {}
+        for (const fname of csvFiles) {
+          const siblingPath = path.join(ledgerDir, fname);
+          const siblingResolved = path.resolve(siblingPath);
+          if (foreignSiblings.has(siblingResolved)) continue;
+          const dropHere = dropPrefixesForSibling(siblingResolved);
+          if (dropHere.size === 0) continue;
+          const { existing, rows } =
+            !processedFiles.has(siblingResolved) && siblingReads.has(siblingResolved)
+              ? siblingReads.get(siblingResolved)
+              : readAndValidateLedger(siblingPath, false);
+          const kept = rows.filter(cols => !dropHere.has(keyPrefix(cols[0])));
+          if (kept.length !== rows.length) {
+            if (kept.length === 0) {
+              if (readLedgerText(siblingPath, true) !== existing) return siblingPath;
+              fs.rmSync(siblingPath, { force: true });
+            } else {
+              const text = [CSV_HEADER, ...kept.map(c => c.map(csvField).join(','))].join('\n') + '\n';
+              if (!writeAtomic(siblingPath, text, existing)) return siblingPath;
+            }
+          }
+        }
+      }
+
+      return null;
+    };
+
+    let changedFile;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      changedFile = writePass();
+      if (changedFile === null) return updatedEntries.size;
+    }
+    throw new Error(`Ledger kept changing during the write: ${changedFile}`);
   });
 }
 

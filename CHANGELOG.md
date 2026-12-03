@@ -4,6 +4,9 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Re-read and merge project ledgers when a Claude Code writer changes them outside the band lock, with up to five write attempts.
+
 ## [0.4.0] - 2026-12-03
 
 ### Added

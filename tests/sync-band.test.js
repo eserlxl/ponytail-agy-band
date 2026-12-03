@@ -1867,6 +1867,118 @@ test('estimateStepCost covers Gemini and Claude tiered pricing and CLI --import 
   assert.ok(fs.existsSync(path.join(ledgerDir, 'board.html')));
 });
 
+const outsideWriterCases = [
+  { name: 'import merges a late target row', mode: 'append' },
+  { name: 'import retries a torn target read', mode: 'torn' },
+  { name: 'import gives up after five changes', mode: 'always' },
+  { name: 'Stop records the retry error and fails open', mode: 'always', stop: true },
+  { name: 'import merges a late row into a sibling rewrite', mode: 'append', sibling: 'rewrite' },
+  { name: 'import keeps a sibling that gained a row before removal', mode: 'append', sibling: 'remove' },
+];
+
+for (const { name, mode, stop, sibling } of outsideWriterCases) {
+  test(`writer outside the lock: ${name}`, t => {
+    const tmp = makeTmpDir('pw-agy-outside-writer-');
+    t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const brainDir = path.join(tmp, 'brain');
+    const ledgerDir = path.join(tmp, 'band');
+    const projectDir = path.join(tmp, 'shop');
+    const targetFile = path.join(ledgerDir, 'shop.csv');
+    const siblingFile = path.join(ledgerDir, 'antigravity.csv');
+    const changedFile = sibling ? siblingFile : targetFile;
+    const triggerFile = sibling === 'rewrite' ? siblingFile : targetFile;
+    const conversationId = 'abcdef12-1111-2222-3333-444444444444';
+    const transcriptPath = path.join(brainDir, conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+    writeJsonl(transcriptPath, [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Merge ledger rows' },
+      {
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        created_at: '2026-11-15T10:00:05Z',
+        input_tokens: 100,
+        output_tokens: 10,
+        tool_calls: [{ name: 'read_file', args: { Path: JSON.stringify(path.join(projectDir, 'index.js')) } }],
+      },
+    ]);
+    fs.mkdirSync(projectDir);
+    fs.mkdirSync(ledgerDir);
+    const claudeColumns = `${sibling ? 'antigravity' : 'shop'},Claude task,1.00,1,1.0,100,10,,,,,not run,full,claude-opus-5-5`;
+    const claudeRow = offset => `deadbeef-${1763200000000 + offset},2026-11-15 10:00,${claudeColumns}`;
+    fs.writeFileSync(targetFile, `${CSV_HEADER}\n${sibling ? '' : `${claudeRow(0)}\n`}`, 'utf8');
+    if (sibling) {
+      const moved = 'abcdef12-1763200000000,2026-11-15 10:00,antigravity,Old row,,1,1.0,100,10,,,,,not run,full,Agy';
+      const rows = sibling === 'rewrite' ? [moved, claudeRow(0)] : [moved];
+      fs.writeFileSync(siblingFile, `${CSV_HEADER}\n${rows.join('\n')}\n`, 'utf8');
+    }
+
+    const shimPath = path.join(tmp, 'outside-writer.cjs');
+    fs.writeFileSync(shimPath, `
+      const fs = require('node:fs');
+      const mode = ${JSON.stringify(mode)};
+      const changedFile = ${JSON.stringify(changedFile)};
+      const trigger = ${JSON.stringify(`${triggerFile}.tmp.`)};
+      const read = fs.readFileSync;
+      const write = fs.writeFileSync;
+      let torn = false;
+      let appended = 0;
+      fs.readFileSync = function (file, ...args) {
+        if (mode === 'torn' && file === changedFile && !torn) {
+          torn = true;
+          return '';
+        }
+        return read.call(this, file, ...args);
+      };
+      fs.writeFileSync = function (file, ...args) {
+        write.call(this, file, ...args);
+        if (mode !== 'torn' && typeof file === 'string' && file.startsWith(trigger) && (appended === 0 || mode === 'always')) {
+          const key = 'deadbeef-' + (1763200000000 + ++appended);
+          fs.appendFileSync(changedFile, key + ${JSON.stringify(`,2026-11-15 10:00,${claudeColumns}\n`)});
+        }
+      };
+    `, 'utf8');
+    const env = {
+      ...process.env,
+      NODE_OPTIONS: `--require ${JSON.stringify(shimPath.replace(/\\/g, '/'))}`,
+      PONYTAIL_BAND_DIR: ledgerDir,
+      PONYTAIL_PLUGIN_DIR: path.join(tmp, 'no-ponytail'),
+      PONYTAIL_AGY_BRAIN_DIRS: brainDir,
+      PONYTAIL_AGY_ALLOW_TEMP: '1',
+      PONYTAIL_DEFAULT_MODE: 'full',
+    };
+    const args = stop ? [] : ['--import', '--brain-dir', brainDir, '--json'];
+    const input = stop ? JSON.stringify({ hookEventName: 'Stop', conversationId, transcriptPath, workspacePaths: [projectDir] }) : undefined;
+    const res = spawnSync(process.execPath, ['--no-warnings', SYNC_SCRIPT, ...args], { env, input, encoding: 'utf8', timeout: 15000 });
+    assert.equal(res.error, undefined);
+
+    const error = `Ledger kept changing during the write: ${changedFile}`;
+    if (stop) {
+      assert.equal(res.status, 0, res.stderr);
+      assert.deepEqual(JSON.parse(res.stdout), { decision: 'allow' });
+      const { lastHookError } = inspectBandStatus({ ledgerDir, brainDirs: [brainDir], ponytailDir: env.PONYTAIL_PLUGIN_DIR });
+      assert.equal(lastHookError?.event, 'Stop');
+      assert.equal(lastHookError?.message, error);
+    } else if (mode === 'always') {
+      assert.equal(res.status, 1, res.stderr);
+      assert.ok(res.stderr.includes(error), res.stderr);
+    } else {
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(JSON.parse(res.stdout).rowsUpdated, 1);
+    }
+
+    const targetKeys = fs.readFileSync(targetFile, 'utf8').trimEnd().split('\n').slice(1).map(line => line.split(',')[0]);
+    assert.equal(targetKeys.filter(key => key.startsWith('abcdef12-')).length, mode === 'always' ? 0 : 1);
+    const changedText = fs.readFileSync(changedFile, 'utf8');
+    const claudeRows = changedText.split('\n').filter(line => line.startsWith('deadbeef-'));
+    const appends = { append: 1, torn: 0, always: 5 }[mode];
+    const expectedOffsets = Array.from({ length: appends + 1 }, (_, offset) => offset);
+    if (sibling === 'remove') expectedOffsets.shift();
+    assert.deepEqual(claudeRows, expectedOffsets.map(claudeRow));
+    if (sibling) assert.doesNotMatch(changedText, /^abcdef12-/m);
+    assert.ok(!fs.readdirSync(ledgerDir).some(file => file.includes('.tmp.')));
+  });
+}
+
 test('CLI --import supports repeatable --project filters and --json output', t => {
   const tmp = makeTmpDir('pw-agy-project-json-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
