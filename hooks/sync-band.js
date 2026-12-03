@@ -2036,8 +2036,7 @@ function handleHookPayload(payload, options = {}) {
     if (tPath) {
       const brainDir = path.dirname(path.dirname(path.dirname(path.dirname(tPath))));
       // writeAtomic replaces .agy-sessions.json by rename, so a lock-free read always sees a complete file.
-      const rawMetaCache = readJsonSafe(metaCachePath, {});
-      const metaCache = isPlainObject(rawMetaCache) ? rawMetaCache : {};
+      const { meta: metaCache } = readSessionMeta(metaCachePath);
       let targetId = id;
       let targetPath = tPath;
       let targetMeta = sessionMetaForStop;

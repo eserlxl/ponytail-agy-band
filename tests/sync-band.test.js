@@ -4484,7 +4484,7 @@ test('a failed .agy-sessions.json read never rewrites it', t => {
   fs.writeFileSync(unitMetaPath, initialMetaJson, 'utf8');
   assert.deepEqual(readSessionMeta(unitMetaPath), { meta: initialMeta, corrupt: false });
 
-  // 1. SessionStart with every .agy-sessions.json read failing (:1998).
+  // 1. SessionStart with the SessionStart lock read of .agy-sessions.json failing.
   const startLedgerDir = path.join(tmp, 'band-start');
   fs.mkdirSync(startLedgerDir, { recursive: true });
   const startMetaPath = path.join(startLedgerDir, '.agy-sessions.json');
@@ -4513,7 +4513,7 @@ test('a failed .agy-sessions.json read never rewrites it', t => {
   assert.deepEqual(fs.readFileSync(startMetaPath), startMetaBefore);
   assert.deepEqual(snapshotCsvs(startLedgerDir), startCsvsBefore);
 
-  // 2. Rolling-up Stop where the first read (:1998) succeeds and later reads fail, so the rolledInto write (:2071) is refused.
+  // 2. Rolling-up parent Stop where the locked update and rolledInto walk succeed and the rolledInto write read fails, so the rolledInto write is refused.
   const stopLedgerDir = path.join(tmp, 'band-stop');
   fs.mkdirSync(stopLedgerDir, { recursive: true });
   const stopMetaPath = path.join(stopLedgerDir, '.agy-sessions.json');
@@ -4521,7 +4521,7 @@ test('a failed .agy-sessions.json read never rewrites it', t => {
   fs.writeFileSync(path.join(stopLedgerDir, 'meta-guard-app.csv'), `${CSV_HEADER}\n${existingCsvRow}\n`, 'utf8');
   const stopCsvsBefore = snapshotCsvs(stopLedgerDir);
 
-  const stopRun = withFailingMetaRead(stopMetaPath, 1, () => {
+  const stopRun = withFailingMetaRead(stopMetaPath, 2, () => {
     assert.throws(
       () =>
         handleHookPayload(
@@ -4544,8 +4544,48 @@ test('a failed .agy-sessions.json read never rewrites it', t => {
   assert.equal(stopMetaAfter[childId], undefined);
   assert.deepEqual(snapshotCsvs(stopLedgerDir), stopCsvsBefore);
 
-  // 3. --import of a parent with a child with every .agy-sessions.json read failing (:1721),
-  //    leaving metadata, CSVs, and import cache unwritten; also verify a failure on the locked read (:1926).
+  // 3. Child Stop after a parent Stop recorded rolledInto: the locked update succeeds and the rolledInto walk read fails, leaving CSVs byte-identical.
+  const childStopLedgerDir = path.join(tmp, 'band-child-stop');
+  fs.mkdirSync(childStopLedgerDir, { recursive: true });
+  const childStopMetaPath = path.join(childStopLedgerDir, '.agy-sessions.json');
+  fs.writeFileSync(childStopMetaPath, initialMetaJson, 'utf8');
+  handleHookPayload(
+    {
+      hookEventName: 'Stop',
+      conversationId: parentId,
+      workspacePaths: [repoDir],
+      transcriptPath: parentPath,
+      modelName: 'gemini-4-carbon-high',
+    },
+    { ledgerDir: childStopLedgerDir, ponytailDir, allowTempWorkspaces: true },
+  );
+  assert.equal(JSON.parse(fs.readFileSync(childStopMetaPath, 'utf8'))[childId]?.rolledInto, parentId);
+  const childStopCsvsBefore = snapshotCsvs(childStopLedgerDir);
+  assert.ok(Object.keys(childStopCsvsBefore).length > 0);
+
+  const childStopRun = withFailingMetaRead(childStopMetaPath, 1, () => {
+    assert.throws(
+      () =>
+        handleHookPayload(
+          {
+            hookEventName: 'Stop',
+            conversationId: childId,
+            workspacePaths: [repoDir],
+            transcriptPath: childPath,
+            modelName: 'gemini-4-carbon-high',
+          },
+          { ledgerDir: childStopLedgerDir, ponytailDir, allowTempWorkspaces: true },
+        ),
+      { code: 'EIO' },
+    );
+  });
+  assert.equal(childStopRun.reads, 2);
+  assert.deepEqual(fs.readFileSync(childStopMetaPath), childStopRun.bytesBeforeFirstFailure);
+  assert.equal(JSON.parse(fs.readFileSync(childStopMetaPath, 'utf8'))[childId]?.rolledInto, parentId);
+  assert.deepEqual(snapshotCsvs(childStopLedgerDir), childStopCsvsBefore);
+
+  // 4. --import of a parent with a child with the initial import read of .agy-sessions.json failing,
+  //    leaving metadata, CSVs, and import cache unwritten; also verify a failure on the locked import read.
   const importLedgerDir = path.join(tmp, 'band-import');
   fs.mkdirSync(importLedgerDir, { recursive: true });
   const importMetaPath = path.join(importLedgerDir, '.agy-sessions.json');
@@ -4574,4 +4614,21 @@ test('a failed .agy-sessions.json read never rewrites it', t => {
   assert.deepEqual(fs.readFileSync(importMetaPath), importMetaBefore);
   assert.deepEqual(snapshotCsvs(importLedgerDir), {});
   assert.equal(fs.existsSync(importCachePath), false);
+
+  // 5. Unfiltered default-brain --import over a corrupt .agy-sessions.json resets it to an object.
+  const corruptBrainDir = path.join(tmp, 'empty-brain');
+  const corruptLedgerDir = path.join(tmp, 'band-corrupt-reset');
+  fs.mkdirSync(corruptBrainDir, { recursive: true });
+  fs.mkdirSync(corruptLedgerDir, { recursive: true });
+  const corruptMetaPath = path.join(corruptLedgerDir, '.agy-sessions.json');
+  fs.writeFileSync(corruptMetaPath, '{corrupt', 'utf8');
+  const prevBrainEnv = process.env.PONYTAIL_AGY_BRAIN_DIRS;
+  process.env.PONYTAIL_AGY_BRAIN_DIRS = corruptBrainDir;
+  try {
+    importAllBrains({ ledgerDir: corruptLedgerDir, ponytailDir, allowTempWorkspaces: true });
+  } finally {
+    if (prevBrainEnv === undefined) delete process.env.PONYTAIL_AGY_BRAIN_DIRS;
+    else process.env.PONYTAIL_AGY_BRAIN_DIRS = prevBrainEnv;
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(corruptMetaPath, 'utf8')), {});
 });
