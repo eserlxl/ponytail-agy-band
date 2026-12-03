@@ -1775,6 +1775,8 @@ function importAllBrains(options = {}) {
   const lastErrorPath = path.join(ledgerDir, LAST_ERROR_FILE);
   const initialLastError = readJsonSafe(lastErrorPath, null);
   const unreadableDirs = new Set();
+  const skippedTranscripts = new Set();
+  const skippedIds = new Set();
   const sessions = new Map(collectBrainSessions(brainDirs, unreadableDirs).map(s => [s.id, s]));
   const hasExplicitBrainDirs = Array.isArray(options.brainDirs);
   const resolvedBrainDirs = brainDirs.map(bd => path.resolve(bd));
@@ -1803,14 +1805,15 @@ function importAllBrains(options = {}) {
   const linksById = new Map();
   const recordCache = new Map();
   let cachedTranscriptBytes = 0;
+  const hasValidChildCandidates = entry => Boolean(
+    entry &&
+    entry.childCandidates &&
+    Array.isArray(entry.childCandidates.invokeIds) &&
+    Array.isArray(entry.childCandidates.messageIds),
+  );
   for (const [id, info] of sessions) {
     const cached = !force ? prevCacheEntries[id] : null;
-    if (
-      isSameTranscript(cached, info) &&
-      cached.childCandidates &&
-      Array.isArray(cached.childCandidates.invokeIds) &&
-      Array.isArray(cached.childCandidates.messageIds)
-    ) {
+    if (isSameTranscript(cached, info) && hasValidChildCandidates(cached)) {
       linksById.set(id, {
         invokeIds: cached.childCandidates.invokeIds,
         messageIds: cached.childCandidates.messageIds,
@@ -1821,7 +1824,24 @@ function importAllBrains(options = {}) {
         ? recordCache
         : undefined;
       const previousCacheSize = recordCache.size;
-      const links = collectChildCandidates(info.transcriptPath, id, cache);
+      let links;
+      try {
+        links = collectChildCandidates(info.transcriptPath, id, cache);
+      } catch {
+        skippedTranscripts.add(path.resolve(info.transcriptPath));
+        skippedIds.add(id);
+        const prevEntry = prevCacheEntries[id];
+        if (hasValidChildCandidates(prevEntry)) {
+          linksById.set(id, {
+            invokeIds: prevEntry.childCandidates.invokeIds,
+            messageIds: prevEntry.childCandidates.messageIds,
+            startedMs: Number.isFinite(prevEntry.childCandidates.startedMs) ? prevEntry.childCandidates.startedMs : NaN,
+          });
+        } else {
+          linksById.set(id, { invokeIds: [], messageIds: [], startedMs: NaN });
+        }
+        continue;
+      }
       if (recordCache.size > previousCacheSize) cachedTranscriptBytes += info.size;
       linksById.set(id, links);
       cacheDirty = true;
@@ -1881,6 +1901,11 @@ function importAllBrains(options = {}) {
     const info = sessions.get(id);
     const descendantIds = collectDescendants(id, pid => parentToChildren.get(pid));
     const childPaths = descendantIds.map(cid => sessions.get(cid).transcriptPath);
+    if (skippedIds.has(id) || descendantIds.some(cid => skippedIds.has(cid))) {
+      recordCache.delete(path.resolve(info.transcriptPath));
+      for (const childPath of childPaths) recordCache.delete(path.resolve(childPath));
+      continue;
+    }
     const childSigs = descendantIds
       .map(cid => {
         const cs = sessions.get(cid);
@@ -1905,15 +1930,25 @@ function importAllBrains(options = {}) {
       stats = rc.stats;
       fromCache = true;
     } else {
-      stats = parseAgyTranscript(info.transcriptPath, sessionMeta[id] || {}, childPaths, {
-        gitCache,
-        projectCache,
-        ponytailDir,
-        allowTempWorkspaces: options.allowTempWorkspaces,
-        defaultLevel,
-        recordCache,
-        cacheOnMiss: false,
-      });
+      try {
+        stats = parseAgyTranscript(info.transcriptPath, sessionMeta[id] || {}, childPaths, {
+          gitCache,
+          projectCache,
+          ponytailDir,
+          allowTempWorkspaces: options.allowTempWorkspaces,
+          defaultLevel,
+          recordCache,
+          cacheOnMiss: false,
+        });
+      } catch (err) {
+        const failedPath = err && typeof err.path === 'string' && err.path ? err.path : info.transcriptPath;
+        skippedTranscripts.add(path.resolve(failedPath));
+        skippedIds.add(id);
+        delete nextCacheEntries[id];
+        recordCache.delete(path.resolve(info.transcriptPath));
+        for (const childPath of childPaths) recordCache.delete(path.resolve(childPath));
+        continue;
+      }
       nextCacheEntries[id].rootCache = { metaSig, envSig, childSigs, stats: stats || null };
       cacheDirty = true;
     }
@@ -1948,7 +1983,8 @@ function importAllBrains(options = {}) {
   }
 
   const { updated, boardResult } = withLedgerLock(ledgerDir, () => {
-    const shouldPruneMeta = !projectFilter && !hasExplicitBrainDirs && unreadableDirs.size === 0;
+    const shouldPruneMeta =
+      !projectFilter && !hasExplicitBrainDirs && unreadableDirs.size === 0 && skippedTranscripts.size === 0;
     let metaToWrite = null;
     if (shouldPruneMeta || rolledIntoById.size > 0) {
       const { meta: latestMeta, corrupt } = readSessionMeta(metaCachePath);
@@ -1996,7 +2032,7 @@ function importAllBrains(options = {}) {
     }
     const htmlRes = rebuildBoardHtml(ledgerDir, ponytailDir);
     // Only a complete default re-sync clears the hook error observed before scanning.
-    if (!projectFilter && !hasExplicitBrainDirs && unreadableDirs.size === 0) {
+    if (!projectFilter && !hasExplicitBrainDirs && unreadableDirs.size === 0 && skippedTranscripts.size === 0) {
       const currentLastError = readJsonSafe(lastErrorPath, null);
       const initialAt = isPlainObject(initialLastError) ? initialLastError.at : undefined;
       const currentAt = isPlainObject(currentLastError) ? currentLastError.at : undefined;
@@ -2015,6 +2051,7 @@ function importAllBrains(options = {}) {
     totalBoardTasks: boardResult.totalTasks,
     boardFile: boardResult.boardFile,
     unreadableBrainDirs: [...unreadableDirs],
+    skippedTranscripts: [...skippedTranscripts],
   };
 }
 
@@ -2150,9 +2187,11 @@ function formatStatusText(status) {
 /** Render the human-readable `--import` summary for an `importAllBrains` result. */
 function formatImportText(res) {
   const unreadable = Array.isArray(res.unreadableBrainDirs) ? res.unreadableBrainDirs : [];
+  const skipped = Array.isArray(res.skippedTranscripts) ? res.skippedTranscripts : [];
   return [
     `ponytail-agy-band import: ${res.sessionsFound} agy session(s) found (${res.cachedSessions} from cache), ${res.rowsUpdated} row(s) updated, ${res.totalBoardTasks} total task(s) on ${res.boardFile}`,
     ...(unreadable.length > 0 ? [`unreadable brain dirs: ${unreadable.join(', ')}`] : []),
+    ...(skipped.length > 0 ? [`skipped unreadable transcripts: ${skipped.join(', ')}`] : []),
   ].join('\n') + '\n';
 }
 

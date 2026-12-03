@@ -40,6 +40,7 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 - Scan every `~/.gemini/antigravity*/brain` directory, not only `antigravity-cli`, `antigravity` and `antigravity-ide`.
 - Limit memory during a first or `--force` import. The shared transcript record cache holds 64 MiB of transcripts by default (`importAllBrains` option `recordCacheMaxBytes`) and drops each session tree once parsed (a 600 MB synthetic brain peaked at 281 MB instead of 843 MB).
 - A failed read of `.agy-sessions.json` (EIO, EACCES) never causes the file to be rewritten from that read. The hook or import stops before any later metadata, CSV or import-cache write.
+- Skip an unreadable transcript's session tree during `--import` instead of aborting the whole import, leaving its existing CSV rows untouched, keeping the scan incomplete (preserving `.agy-sessions.json` entries and `lastHookError`), and reporting skipped paths in `skippedTranscripts` (`--json`) and `skipped unreadable transcripts:` (text).
 
 ## [0.2.0] - 2026-11-16
 

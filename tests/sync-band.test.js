@@ -4820,3 +4820,366 @@ test('a failed .agy-sessions.json read never rewrites it', t => {
   }
   assert.deepEqual(JSON.parse(fs.readFileSync(corruptMetaPath, 'utf8')), {});
 });
+
+test('import skips an unreadable transcript tree without aborting, expiring metadata, or clearing lastHookError', t => {
+  const tmp = makeTmpDir('pw-agy-unreadable-transcript-');
+  const prevBrainEnv = process.env.PONYTAIL_AGY_BRAIN_DIRS;
+  t.after(() => {
+    if (prevBrainEnv === undefined) delete process.env.PONYTAIL_AGY_BRAIN_DIRS;
+    else process.env.PONYTAIL_AGY_BRAIN_DIRS = prevBrainEnv;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const ponytailDir = makePonytailFixture(tmp);
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const repoDir = path.join(tmp, 'skip-repo');
+  fs.mkdirSync(repoDir, { recursive: true });
+  spawnSync('git', ['init', repoDir], { stdio: 'ignore' });
+
+  const goodId = '11111111-1111-1111-1111-111111111111';
+  const parentId = '22222222-2222-2222-2222-222222222222';
+  const childId = '33333333-3333-3333-3333-333333333333';
+  const emptyParentId = '44444444-4444-4444-4444-444444444444';
+  const emptyChildOkId = '55555555-5555-5555-5555-555555555555';
+  const emptyChildBadId = '66666666-6666-6666-6666-666666666666';
+  const staleId = '99999999-9999-9999-9999-999999999999';
+
+  const goodPath = path.join(brainDir, goodId, '.system_generated', 'logs', 'transcript.jsonl');
+  const parentPath = path.join(brainDir, parentId, '.system_generated', 'logs', 'transcript.jsonl');
+  const childPath = path.join(brainDir, childId, '.system_generated', 'logs', 'transcript.jsonl');
+  const emptyParentPath = path.join(brainDir, emptyParentId, '.system_generated', 'logs', 'transcript.jsonl');
+  const emptyChildOkPath = path.join(brainDir, emptyChildOkId, '.system_generated', 'logs', 'transcript.jsonl');
+  const emptyChildBadPath = path.join(brainDir, emptyChildBadId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  writeJsonl(goodPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T09:00:00Z', content: 'Readable standalone task' },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T09:00:10Z',
+      input_tokens: 1000,
+      cache_read_tokens: 0,
+      output_tokens: 100,
+      tool_calls: [{ name: 'read_file', args: { Path: JSON.stringify(path.join(repoDir, 'good.js')) } }],
+    },
+  ]);
+  writeJsonl(parentPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Parent task' },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:00:10Z',
+      input_tokens: 2000,
+      cache_read_tokens: 0,
+      output_tokens: 200,
+      tool_calls: [
+        { name: 'invoke_subagent', args: {} },
+        { name: 'read_file', args: { Path: JSON.stringify(path.join(repoDir, 'parent.js')) } },
+      ],
+    },
+    {
+      step_index: 2,
+      source: 'MODEL',
+      type: 'GENERIC',
+      created_at: '2026-11-15T10:00:15Z',
+      content: `Subagent launched: conversationId=${childId}`,
+    },
+  ]);
+  writeJsonl(childPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:12Z', content: 'Child task' },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:00:14Z',
+      input_tokens: 500,
+      cache_read_tokens: 0,
+      output_tokens: 50,
+      tool_calls: [{ name: 'read_file', args: { Path: JSON.stringify(path.join(repoDir, 'child.js')) } }],
+    },
+  ]);
+
+  process.env.PONYTAIL_AGY_BRAIN_DIRS = brainDir;
+  const baseOpts = { ledgerDir, ponytailDir, allowTempWorkspaces: true, sessionMetaTtlMs: 5000 };
+
+  // Seed a clean import so CSV rows and .agy-import-cache.json exist before transcripts become unreadable.
+  const initial = importAllBrains(baseOpts);
+  assert.deepEqual(initial.skippedTranscripts, []);
+  assert.equal(initial.sessionsFound, 2);
+  assert.doesNotMatch(formatImportText(initial), /skipped unreadable transcripts/);
+
+  const csvPath = path.join(ledgerDir, 'skip-repo.csv');
+  const cachePath = path.join(ledgerDir, '.agy-import-cache.json');
+  const metaPath = path.join(ledgerDir, '.agy-sessions.json');
+  const lastErrorPath = path.join(ledgerDir, '.agy-last-error.json');
+
+  const csvLines = () => fs.readFileSync(csvPath, 'utf8').trim().split('\n');
+  const parentRowBefore = csvLines().find(l => l.startsWith(`${parentId.slice(0, 8)}-`));
+  assert.ok(parentRowBefore, 'expected initial parent row');
+  assert.equal(csvLines().some(l => l.startsWith(`${childId.slice(0, 8)}-`)), false);
+
+  const readCacheEntries = () => JSON.parse(fs.readFileSync(cachePath, 'utf8')).entries;
+  const parentCacheBefore = readCacheEntries()[parentId];
+  const childCacheBefore = readCacheEntries()[childId];
+  assert.deepEqual(parentCacheBefore?.childCandidates?.invokeIds, [childId]);
+
+  const seedMetaAndError = (parentLabel = '') => {
+    const curMeta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    curMeta[staleId] = { cwd: repoDir, updatedAt: Date.now() - 60_000 };
+    if (parentLabel) {
+      curMeta[parentId] = { cwd: repoDir, customLabel: parentLabel, updatedAt: Date.now() };
+    }
+    fs.writeFileSync(metaPath, JSON.stringify(curMeta, null, 2), 'utf8');
+    fs.writeFileSync(
+      lastErrorPath,
+      `${JSON.stringify({ at: '2026-11-15T10:00:00.000Z', event: 'Stop', message: 'prior hook error' })}\n`,
+      'utf8',
+    );
+  };
+  seedMetaAndError();
+
+  const withBlockedOpen = (targetPath, makeError, fn) => {
+    const origOpenSync = fs.openSync;
+    const resolvedTarget = path.resolve(targetPath);
+    fs.openSync = function patchedOpenSync(filePath, ...args) {
+      if (typeof filePath === 'string' && path.resolve(filePath) === resolvedTarget) {
+        throw makeError(filePath);
+      }
+      return origOpenSync.call(this, filePath, ...args);
+    };
+    try {
+      return fn();
+    } finally {
+      fs.openSync = origOpenSync;
+    }
+  };
+
+  // 1. Discovery failure on a cached parent keeps its known child under it, preserves its CSV row & cache entry,
+  //    and blocks both metadata expiry and lastHookError clearing.
+  const resParentFail = withBlockedOpen(
+    parentPath,
+    p => Object.assign(new Error(`EACCES: permission denied, open '${p}'`), { code: 'EACCES', path: p }),
+    () => importAllBrains({ ...baseOpts, force: true }),
+  );
+  assert.deepEqual(resParentFail.skippedTranscripts, [path.resolve(parentPath)]);
+  assert.equal(resParentFail.sessionsFound, 1);
+  assert.ok(formatImportText(resParentFail).split('\n').includes(`skipped unreadable transcripts: ${path.resolve(parentPath)}`));
+  assert.equal(csvLines().find(l => l.startsWith(`${parentId.slice(0, 8)}-`)), parentRowBefore);
+  assert.equal(csvLines().some(l => l.startsWith(`${childId.slice(0, 8)}-`)), false, 'known child must not be imported standalone');
+  assert.deepEqual(readCacheEntries()[parentId], parentCacheBefore);
+  assert.ok(JSON.parse(fs.readFileSync(metaPath, 'utf8'))[staleId], 'expired metadata must remain');
+  assert.equal(fs.existsSync(lastErrorPath), true, 'lastHookError must remain');
+
+  // 2. Discovery failure on a child skips the whole parent tree without touching the parent row or child cache.
+  const resChildFail = withBlockedOpen(
+    childPath,
+    p => Object.assign(new Error(`EACCES: permission denied, open '${p}'`), { code: 'EACCES', path: p }),
+    () => importAllBrains({ ...baseOpts, force: true }),
+  );
+  assert.deepEqual(resChildFail.skippedTranscripts, [path.resolve(childPath)]);
+  assert.equal(resChildFail.sessionsFound, 1);
+  assert.equal(csvLines().find(l => l.startsWith(`${parentId.slice(0, 8)}-`)), parentRowBefore);
+  assert.equal(csvLines().some(l => l.startsWith(`${childId.slice(0, 8)}-`)), false);
+  assert.deepEqual(readCacheEntries()[childId], childCacheBefore);
+  assert.ok(JSON.parse(fs.readFileSync(metaPath, 'utf8'))[staleId]);
+  assert.equal(fs.existsSync(lastErrorPath), true);
+
+  // 3. Root-loop parseAgyTranscript failure (warm discovery cache, invalidated rootCache via sessionMeta change):
+  //    3a. Error with err.path pointing at a child transcript reports the child path.
+  seedMetaAndError('Updated parent label');
+  const resParseChildFail = withBlockedOpen(
+    childPath,
+    p => Object.assign(new Error(`EACCES: permission denied, open '${p}'`), { code: 'EACCES', path: p }),
+    () => importAllBrains(baseOpts),
+  );
+  assert.deepEqual(resParseChildFail.skippedTranscripts, [path.resolve(childPath)]);
+  assert.equal(resParseChildFail.sessionsFound, 1);
+  assert.equal(csvLines().find(l => l.startsWith(`${parentId.slice(0, 8)}-`)), parentRowBefore);
+  assert.ok(JSON.parse(fs.readFileSync(metaPath, 'utf8'))[staleId]);
+  assert.equal(fs.existsSync(lastErrorPath), true);
+
+  //    3b. Error without a string err.path falls back to the root transcript path.
+  const resParseNoPath = withBlockedOpen(
+    parentPath,
+    () => Object.assign(new Error('EIO: synthetic read failure'), { code: 'EIO' }),
+    () => importAllBrains(baseOpts),
+  );
+  assert.deepEqual(resParseNoPath.skippedTranscripts, [path.resolve(parentPath)]);
+  assert.equal(resParseNoPath.sessionsFound, 1);
+  assert.equal(csvLines().find(l => l.startsWith(`${parentId.slice(0, 8)}-`)), parentRowBefore);
+  assert.ok(JSON.parse(fs.readFileSync(metaPath, 'utf8'))[staleId]);
+  assert.equal(fs.existsSync(lastErrorPath), true);
+
+  // 4. An empty parent whose descendant is unreadable does not promote its readable sibling child.
+  writeJsonl(emptyParentPath, [
+    {
+      step_index: 0,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T11:00:00Z',
+      input_tokens: 100,
+      output_tokens: 10,
+      tool_calls: [{ name: 'invoke_subagent', args: {} }, { name: 'invoke_subagent', args: {} }],
+    },
+    { step_index: 1, source: 'MODEL', type: 'GENERIC', created_at: '2026-11-15T11:00:01Z', content: `conversationId=${emptyChildOkId}` },
+    { step_index: 2, source: 'MODEL', type: 'GENERIC', created_at: '2026-11-15T11:00:02Z', content: `conversationId=${emptyChildBadId}` },
+  ]);
+  writeJsonl(emptyChildOkPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T11:00:05Z', content: 'Sibling child task' },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T11:00:10Z',
+      input_tokens: 300,
+      output_tokens: 30,
+      tool_calls: [{ name: 'read_file', args: { Path: JSON.stringify(path.join(repoDir, 'sibling.js')) } }],
+    },
+  ]);
+  writeJsonl(emptyChildBadPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T11:00:06Z', content: 'Bad child task' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T11:00:11Z', input_tokens: 300, output_tokens: 30 },
+  ]);
+
+  const resEmptyTree = withBlockedOpen(
+    emptyChildBadPath,
+    p => Object.assign(new Error(`EACCES: permission denied, open '${p}'`), { code: 'EACCES', path: p }),
+    () => importAllBrains(baseOpts),
+  );
+  assert.deepEqual(resEmptyTree.skippedTranscripts, [path.resolve(emptyChildBadPath)]);
+  assert.equal(csvLines().some(l => l.startsWith(`${emptyChildOkId.slice(0, 8)}-`)), false, 'must not promote children of skipped tree');
+
+  // 5. Once every transcript is readable again, the full import updates rows, expires metadata, and clears lastHookError.
+  fs.rmSync(path.join(brainDir, emptyParentId), { recursive: true, force: true });
+  fs.rmSync(path.join(brainDir, emptyChildOkId), { recursive: true, force: true });
+  fs.rmSync(path.join(brainDir, emptyChildBadId), { recursive: true, force: true });
+
+  const recovered = importAllBrains(baseOpts);
+  assert.deepEqual(recovered.skippedTranscripts, []);
+  assert.equal(recovered.sessionsFound, 2);
+  assert.match(csvLines().find(l => l.startsWith(`${parentId.slice(0, 8)}-`)) || '', /Updated parent label/);
+  assert.equal(JSON.parse(fs.readFileSync(metaPath, 'utf8'))[staleId], undefined);
+  assert.equal(fs.existsSync(lastErrorPath), false);
+});
+
+test('CLI --import skips an unreadable transcript and reports it in JSON and text', t => {
+  const tmp = makeTmpDir('pw-agy-cli-unreadable-transcript-');
+  const chmodPaths = [];
+  t.after(() => {
+    for (const p of chmodPaths) {
+      try {
+        fs.chmodSync(p, 0o644);
+      } catch {}
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const ponytailDir = makePonytailFixture(tmp);
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const repoDir = path.join(tmp, 'cli-skip-repo');
+  fs.mkdirSync(repoDir, { recursive: true });
+  spawnSync('git', ['init', repoDir], { stdio: 'ignore' });
+
+  const okId = 'aaaa1111-1111-1111-1111-111111111111';
+  const badId = 'bbbb2222-2222-2222-2222-222222222222';
+  const okPath = path.join(brainDir, okId, '.system_generated', 'logs', 'transcript.jsonl');
+  const badPath = path.join(brainDir, badId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  writeJsonl(okPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Readable CLI session' },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:00:05Z',
+      input_tokens: 500,
+      cache_read_tokens: 0,
+      output_tokens: 50,
+      tool_calls: [{ name: 'read_file', args: { Path: JSON.stringify(path.join(repoDir, 'app.js')) } }],
+    },
+  ]);
+
+  const useChmod = process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0;
+  if (useChmod) {
+    writeJsonl(badPath, [
+      { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:05:00Z', content: 'Blocked CLI session' },
+      { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:05:05Z', input_tokens: 500, output_tokens: 50 },
+    ]);
+    fs.chmodSync(badPath, 0o000);
+    chmodPaths.push(badPath);
+  } else {
+    // A directory at transcript.jsonl fails reading across platforms and privileges.
+    fs.mkdirSync(badPath, { recursive: true });
+  }
+
+  const resolvedBad = path.resolve(badPath);
+  const runCli = extra =>
+    spawnSync(
+      process.execPath,
+      ['--no-warnings', SYNC_SCRIPT, '--import', ...extra, '--brain-dir', brainDir, '--ledger-dir', ledgerDir, '--ponytail-dir', ponytailDir],
+      { env: { ...process.env, PONYTAIL_AGY_ALLOW_TEMP: '1' }, encoding: 'utf8', timeout: 15000 },
+    );
+
+  const textRes = runCli([]);
+  assert.equal(textRes.status, 0, textRes.stderr);
+  assert.ok(textRes.stdout.split('\n').includes(`skipped unreadable transcripts: ${resolvedBad}`), textRes.stdout);
+  assert.equal(fs.existsSync(path.join(ledgerDir, 'cli-skip-repo.csv')), true);
+  assert.match(fs.readFileSync(path.join(ledgerDir, 'cli-skip-repo.csv'), 'utf8'), new RegExp(`^${okId.slice(0, 8)}-`, 'm'));
+
+  const jsonRes = runCli(['--json']);
+  assert.equal(jsonRes.status, 0, jsonRes.stderr);
+  const parsed = JSON.parse(jsonRes.stdout.trim());
+  assert.equal(parsed.sessionsFound, 1);
+  assert.deepEqual(parsed.skippedTranscripts, [resolvedBad]);
+});
+
+test('a parse failure on an unreadable transcript never leaves stale root stats cached as fresh', t => {
+  const tmp = makeTmpDir('pw-agy-unreadable-transcript-stale-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const brainDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'band');
+  const parentId = '33333333-3333-3333-3333-333333333333';
+  const childId = '44444444-4444-4444-4444-444444444444';
+  const parentPath = path.join(brainDir, parentId, '.system_generated', 'logs', 'transcript.jsonl');
+  const childPath = path.join(brainDir, childId, '.system_generated', 'logs', 'transcript.jsonl');
+  const parentRecords = [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Parent task' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:01Z', input_tokens: 100, output_tokens: 10, tool_calls: [{ name: 'invoke_subagent', args: {} }] },
+    { step_index: 2, source: 'MODEL', type: 'GENERIC', created_at: '2026-11-15T10:00:02Z', content: `Spawned subagent conversationId="${childId}"` },
+  ];
+  writeJsonl(parentPath, parentRecords);
+  writeJsonl(childPath, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:03Z', content: 'Child task' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:00:04Z', input_tokens: 500, output_tokens: 50 },
+  ]);
+  const run = () => importAllBrains({ brainDirs: [brainDir], ledgerDir, ponytailDir: tmp, allowTempWorkspaces: true });
+  const parentRow = () => fs.readFileSync(path.join(ledgerDir, 'antigravity.csv'), 'utf8')
+    .trimEnd().split('\n').find(line => line.startsWith(parentId.slice(0, 8)));
+
+  run();
+  const before = parentRow();
+  // The child stays unchanged (discovery reuses its cached links), so only the parse reads it and fails;
+  // the parent grows, so discovery re-reads it successfully with a new size.
+  writeJsonl(parentPath, [
+    ...parentRecords,
+    { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: '2026-11-15T10:05:00Z', input_tokens: 7000, output_tokens: 700 },
+  ]);
+  const { mode } = fs.statSync(childPath);
+  fs.chmodSync(childPath, 0o000);
+  let skipped;
+  try {
+    skipped = run();
+  } finally {
+    fs.chmodSync(childPath, mode & 0o777);
+  }
+  assert.deepEqual(skipped.skippedTranscripts, [path.resolve(childPath)]);
+  assert.equal(parentRow(), before, 'a skipped tree keeps its row');
+
+  const after = run();
+  assert.deepEqual(after.skippedTranscripts, []);
+  assert.notEqual(parentRow(), before, 'the grown parent must be parsed again, not served from a stale cache entry');
+});
