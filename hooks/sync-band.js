@@ -963,7 +963,9 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
   };
 
   let tests = { state: 'none' };
-  const pendingRunCmds = [];
+  let stepRunCmds = [];
+  const stepResults = [];
+  const legacyRunCmds = [];
   const asyncTestTasks = new Map();
 
   const scorePath = (rawPath, weight, targetMap) => {
@@ -995,9 +997,40 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
     }
   };
 
+  const flushStepResults = () => {
+    const paired = stepRunCmds.length === stepResults.length;
+    if (!paired) {
+      for (const entry of stepRunCmds) {
+        if (entry) legacyRunCmds.push(entry);
+      }
+    }
+    for (const [i, content] of stepResults.entries()) {
+      const command = stepRunCmds[i];
+      if (!paired || command) {
+        const bg = /Tool is running as a background task with task id:\s*([^\s]+)\nTask Description:\s*([^\n]+)/.exec(content);
+        if (bg || /Command exited with code \d+/.test(content)) {
+          const entry = paired ? command : legacyRunCmds.shift();
+          if (bg) {
+            if (entry?.isTest || TEST_CMD.test(bg[2])) {
+              asyncTestTasks.set(bg[1].trim(), entry?.cmd || bg[2]);
+            }
+          } else if (entry?.isTest) {
+            tests = applyTestOutput(tests, content);
+          }
+        }
+      }
+      if (content.includes('Task id "')) {
+        consumeAsyncCompletions(content);
+      }
+    }
+    stepRunCmds = [];
+    stepResults.length = 0;
+  };
+
   streamTranscriptRecords(
     transcriptPath,
     r => {
+      if (r.type !== 'GENERIC') flushStepResults();
       const t = r.created_at ? Date.parse(r.created_at) : NaN;
     if (!Number.isFinite(startedMs) && Number.isFinite(t)) startedMs = t;
 
@@ -1048,7 +1081,9 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
 
       const tcs = Array.isArray(r.tool_calls) ? r.tool_calls : [];
       inExecPhase = updatePhaseFromTools(tcs, inExecPhase);
-      for (const tc of tcs) {
+      // Preserve each command's position among all the tool calls.
+      stepRunCmds = new Array(tcs.length);
+      for (const [i, tc] of tcs.entries()) {
         if (!tc || !tc.name || tc.name === 'exit_plan_mode' || tc.name === 'enter_plan_mode') continue;
         const args = tc.args && typeof tc.args === 'object' ? tc.args : {};
         if (tc.name === 'run_command') {
@@ -1058,7 +1093,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
             if (cwdArg) scorePath(String(cwdArg), 1, cmdFallbackCounts);
             for (const cp of extractCommandPaths(cmd)) scorePath(cp, 1, cmdFallbackCounts);
           }
-          pendingRunCmds.push({ isTest: TEST_CMD.test(cmd), cmd });
+          stepRunCmds[i] = { isTest: TEST_CMD.test(cmd), cmd };
         } else {
           if (!hasExplicitCwd) {
             const weight = tc.name === 'edit_file' || tc.name === 'write_file' ? 5 : 1;
@@ -1085,22 +1120,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
         }
       }
     } else if (r.type === 'GENERIC') {
-      const content = String(r.content || '');
-      const bg = /Tool is running as a background task with task id:\s*([^\s]+)\nTask Description:\s*([^\n]+)/.exec(content);
-      if (bg) {
-        const entry = pendingRunCmds.shift();
-        if (entry?.isTest || TEST_CMD.test(bg[2])) {
-          asyncTestTasks.set(bg[1].trim(), entry?.cmd || bg[2]);
-        }
-      } else if (/Command exited with code \d+/.test(content)) {
-        const entry = pendingRunCmds.shift();
-        if (entry?.isTest) {
-          tests = applyTestOutput(tests, content);
-        }
-      }
-      if (content.includes('Task id "')) {
-        consumeAsyncCompletions(content);
-      }
+      stepResults.push(String(r.content || ''));
     }
 
     records.push({
@@ -1110,6 +1130,7 @@ function parseAgyTranscript(transcriptPath, meta = {}, childTranscriptPaths = []
       toolCalls: Array.isArray(r.tool_calls) ? r.tool_calls.map(tc => tc && tc.name) : [],
     });
   }, recordCache, cacheOnMiss);
+  flushStepResults();
 
   if (!hasHuman || !hasReply || !Number.isFinite(startedMs)) return null;
 

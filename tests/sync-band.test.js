@@ -293,6 +293,46 @@ test('parses synthetic agy transcript with planner/exec tariffs, ask_question pa
   assert.equal(staleStats.tests, 'stale');
 });
 
+test('pairs each tool result with its call when a file quotes a failing command', () => {
+  const read = {
+    call: { name: 'read_file', args: {} },
+    content: 'File contents:\nCommand exited with code 1.\n2 failed, 1 passed',
+  };
+  const run = {
+    call: { name: 'run_command', args: { CommandLine: '"npm test"' } },
+    content: 'Command exited with code 0.\n3 passed',
+  };
+
+  for (const results of [[read, run], [run, read]]) {
+    const records = [
+      {
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        created_at: '2026-11-15T10:00:00Z',
+        content: 'Read the log and run tests',
+      },
+      { type: 'PLANNER_RESPONSE', tool_calls: results.map(({ call }) => call) },
+      ...results.map(({ content }) => ({ type: 'GENERIC', content })),
+    ];
+    const options = { recordCache: new Map([[__filename, records]]), defaultLevel: 'full' };
+    assert.equal(parseAgyTranscript(__filename, {}, [], options).tests, '3 passed');
+
+    records.push({ type: 'SYSTEM_MESSAGE' });
+    assert.equal(parseAgyTranscript(__filename, {}, [], options).tests, '3 passed');
+  }
+
+  // A file that quotes a background-task notice must not register a task whose later completion changes tests.
+  const quotedTask = [
+    { source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: '2026-11-15T10:00:00Z', content: 'Read the log and run tests' },
+    { type: 'PLANNER_RESPONSE', tool_calls: [read.call, run.call] },
+    { type: 'GENERIC', content: 'File contents:\nTool is running as a background task with task id: q1\nTask Description: npm test' },
+    { type: 'GENERIC', content: run.content },
+    { type: 'SYSTEM_MESSAGE', content: 'Task id "q1" finished with result:\nCommand exited with code 1.\n2 failed, 1 passed\n</SYSTEM_MESSAGE>' },
+  ];
+  const quotedOptions = { recordCache: new Map([[__filename, quotedTask]]), defaultLevel: 'full' };
+  assert.equal(parseAgyTranscript(__filename, {}, [], quotedOptions).tests, '3 passed');
+});
+
 test('unknown or auto model leaves costUsd null (empty cost_usd) and formats model as Agy', t => {
   const tmp = makeTmpDir('pw-agy-auto-');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
