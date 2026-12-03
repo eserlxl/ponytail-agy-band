@@ -4,6 +4,8 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
 ### Added
 - Record hook errors (`{at, event, message}`) in `.agy-last-error.json` while keeping hooks fail-open, and expose them in `--status` and `--status --json` as `lastHookError`. Only an unfiltered `--import` over the default brain directories that read every directory clears it, and never a record a hook wrote during that import.
 - Name unreadable brain directories in `--status` (`unreadableBrainDirs`, only when present) and `--import` (`unreadableBrainDirs` in `--json`, an `unreadable brain dirs:` line in text), and show `(<n> from cache)` after the found count in the `--import` text summary.
