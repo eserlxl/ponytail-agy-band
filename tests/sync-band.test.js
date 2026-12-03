@@ -24,6 +24,7 @@ const {
   inspectBandStatus,
   parseAgyTranscript,
   projectOf,
+  readSessionMeta,
   rebuildBoardHtml,
   resolveClaudePriceImporter,
   streamJsonl,
@@ -4350,4 +4351,222 @@ test('steps before the first model switch bill at the previous model', t => {
     Math.abs(noSwitchStats.costUsd - expectedNoSwitch) < 1e-9,
     `expected ${expectedNoSwitch}, got ${noSwitchStats.costUsd}`,
   );
+});
+
+test('a failed .agy-sessions.json read never rewrites it', t => {
+  const tmp = makeTmpDir('pw-agy-unreadable-meta-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const ponytailDir = makePonytailFixture(tmp);
+
+  const brainDir = path.join(tmp, 'brain');
+  const repoDir = path.join(tmp, 'meta-guard-app');
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  const otherId = '00001111-1111-1111-1111-111111111111';
+  const startId = '11112222-2222-2222-2222-222222222222';
+  const parentId = 'aaaa1111-1111-1111-1111-111111111111';
+  const childId = 'bbbb2222-2222-2222-2222-222222222222';
+  const parentPath = path.join(brainDir, parentId, '.system_generated', 'logs', 'transcript.jsonl');
+  const childPath = path.join(brainDir, childId, '.system_generated', 'logs', 'transcript.jsonl');
+
+  writeJsonl(parentPath, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:00:00Z',
+      content: '<USER_REQUEST>\nParent task with subagent\n</USER_REQUEST>',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:00Z',
+      input_tokens: 100_000,
+      cache_read_tokens: 0,
+      output_tokens: 10_000,
+      tool_calls: [
+        { name: 'invoke_subagent', args: {} },
+        { name: 'read_file', args: { Path: JSON.stringify(path.join(repoDir, 'index.js')) } },
+      ],
+    },
+    {
+      step_index: 2,
+      source: 'MODEL',
+      type: 'GENERIC',
+      created_at: '2026-11-15T10:01:05Z',
+      content: `Subagent launched: conversationId=${childId}`,
+    },
+  ]);
+  writeJsonl(childPath, [
+    {
+      step_index: 0,
+      source: 'USER_EXPLICIT',
+      type: 'USER_INPUT',
+      created_at: '2026-11-15T10:01:02Z',
+      content: 'Child task',
+    },
+    {
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      created_at: '2026-11-15T10:01:04Z',
+      input_tokens: 40_000,
+      cache_read_tokens: 0,
+      output_tokens: 4_000,
+      tool_calls: [],
+    },
+  ]);
+
+  const initialMeta = {
+    [otherId]: {
+      cwd: repoDir,
+      modelName: 'gemini-4-carbon-high',
+      customLabel: 'Keep existing session metadata',
+      updatedAt: 1700000000000,
+    },
+  };
+  const initialMetaJson = JSON.stringify(initialMeta, null, 2);
+  const existingCsvRow =
+    'cc123456-1700000000000,2026-11-14 09:00,meta-guard-app,Existing row,2.50,4,12.0,900000,12000,75,3,1,0,10 passed,full,claude-opus-5-5';
+
+  const snapshotCsvs = dir => {
+    const out = {};
+    for (const f of fs.readdirSync(dir).filter(name => name.endsWith('.csv')).sort()) {
+      out[f] = fs.readFileSync(path.join(dir, f));
+    }
+    return out;
+  };
+
+  const withFailingMetaRead = (targetPath, succeedFirst, fn) => {
+    const origReadFileSync = fs.readFileSync;
+    const resolvedTarget = path.resolve(targetPath);
+    let reads = 0;
+    let bytesBeforeFirstFailure = null;
+    fs.readFileSync = function patchedReadFileSync(filePath, ...args) {
+      if (typeof filePath === 'string' && path.resolve(filePath) === resolvedTarget) {
+        reads++;
+        if (reads > succeedFirst) {
+          if (bytesBeforeFirstFailure === null && fs.existsSync(resolvedTarget)) {
+            bytesBeforeFirstFailure = origReadFileSync.call(fs, resolvedTarget);
+          }
+          const err = new Error(`EIO: i/o error, read '${filePath}'`);
+          err.code = 'EIO';
+          throw err;
+        }
+      }
+      return origReadFileSync.call(this, filePath, ...args);
+    };
+    try {
+      fn();
+    } finally {
+      fs.readFileSync = origReadFileSync;
+    }
+    return { reads, bytesBeforeFirstFailure };
+  };
+
+  // Verify readSessionMeta contract on missing, corrupt, and valid files.
+  const unitDir = path.join(tmp, 'unit-meta');
+  fs.mkdirSync(unitDir, { recursive: true });
+  const unitMetaPath = path.join(unitDir, '.agy-sessions.json');
+  assert.deepEqual(readSessionMeta(unitMetaPath), { meta: {}, corrupt: false });
+  fs.writeFileSync(unitMetaPath, '{corrupt', 'utf8');
+  assert.deepEqual(readSessionMeta(unitMetaPath), { meta: {}, corrupt: true });
+  fs.writeFileSync(unitMetaPath, 'null', 'utf8');
+  assert.deepEqual(readSessionMeta(unitMetaPath), { meta: {}, corrupt: true });
+  fs.writeFileSync(unitMetaPath, '[]', 'utf8');
+  assert.deepEqual(readSessionMeta(unitMetaPath), { meta: {}, corrupt: true });
+  fs.writeFileSync(unitMetaPath, initialMetaJson, 'utf8');
+  assert.deepEqual(readSessionMeta(unitMetaPath), { meta: initialMeta, corrupt: false });
+
+  // 1. SessionStart with every .agy-sessions.json read failing (:1998).
+  const startLedgerDir = path.join(tmp, 'band-start');
+  fs.mkdirSync(startLedgerDir, { recursive: true });
+  const startMetaPath = path.join(startLedgerDir, '.agy-sessions.json');
+  fs.writeFileSync(startMetaPath, initialMetaJson, 'utf8');
+  fs.writeFileSync(path.join(startLedgerDir, 'meta-guard-app.csv'), `${CSV_HEADER}\n${existingCsvRow}\n`, 'utf8');
+  const startMetaBefore = fs.readFileSync(startMetaPath);
+  const startCsvsBefore = snapshotCsvs(startLedgerDir);
+
+  const startRun = withFailingMetaRead(startMetaPath, 0, () => {
+    assert.throws(
+      () =>
+        handleHookPayload(
+          {
+            hookEventName: 'SessionStart',
+            conversationId: startId,
+            workspacePaths: [repoDir],
+            modelName: 'gemini-4-carbon-high',
+            customLabel: 'Should not overwrite',
+          },
+          { ledgerDir: startLedgerDir, ponytailDir, allowTempWorkspaces: true },
+        ),
+      { code: 'EIO' },
+    );
+  });
+  assert.equal(startRun.reads, 1);
+  assert.deepEqual(fs.readFileSync(startMetaPath), startMetaBefore);
+  assert.deepEqual(snapshotCsvs(startLedgerDir), startCsvsBefore);
+
+  // 2. Rolling-up Stop where the first read (:1998) succeeds and later reads fail, so the rolledInto write (:2071) is refused.
+  const stopLedgerDir = path.join(tmp, 'band-stop');
+  fs.mkdirSync(stopLedgerDir, { recursive: true });
+  const stopMetaPath = path.join(stopLedgerDir, '.agy-sessions.json');
+  fs.writeFileSync(stopMetaPath, initialMetaJson, 'utf8');
+  fs.writeFileSync(path.join(stopLedgerDir, 'meta-guard-app.csv'), `${CSV_HEADER}\n${existingCsvRow}\n`, 'utf8');
+  const stopCsvsBefore = snapshotCsvs(stopLedgerDir);
+
+  const stopRun = withFailingMetaRead(stopMetaPath, 1, () => {
+    assert.throws(
+      () =>
+        handleHookPayload(
+          {
+            hookEventName: 'Stop',
+            conversationId: parentId,
+            workspacePaths: [repoDir],
+            transcriptPath: parentPath,
+            modelName: 'gemini-4-carbon-high',
+          },
+          { ledgerDir: stopLedgerDir, ponytailDir, allowTempWorkspaces: true },
+        ),
+      { code: 'EIO' },
+    );
+  });
+  assert.equal(stopRun.reads, 3);
+  assert.deepEqual(fs.readFileSync(stopMetaPath), stopRun.bytesBeforeFirstFailure);
+  const stopMetaAfter = JSON.parse(fs.readFileSync(stopMetaPath, 'utf8'));
+  assert.deepEqual(stopMetaAfter[otherId], initialMeta[otherId]);
+  assert.equal(stopMetaAfter[childId], undefined);
+  assert.deepEqual(snapshotCsvs(stopLedgerDir), stopCsvsBefore);
+
+  // 3. --import of a parent with a child with every .agy-sessions.json read failing (:1721),
+  //    leaving metadata, CSVs, and import cache unwritten; also verify a failure on the locked read (:1926).
+  const importLedgerDir = path.join(tmp, 'band-import');
+  fs.mkdirSync(importLedgerDir, { recursive: true });
+  const importMetaPath = path.join(importLedgerDir, '.agy-sessions.json');
+  const importCachePath = path.join(importLedgerDir, '.agy-import-cache.json');
+  fs.writeFileSync(importMetaPath, initialMetaJson, 'utf8');
+  const importMetaBefore = fs.readFileSync(importMetaPath);
+
+  const importRun1 = withFailingMetaRead(importMetaPath, 0, () => {
+    assert.throws(
+      () => importAllBrains({ brainDirs: [brainDir], ledgerDir: importLedgerDir, ponytailDir, allowTempWorkspaces: true }),
+      { code: 'EIO' },
+    );
+  });
+  assert.equal(importRun1.reads, 1);
+  assert.deepEqual(fs.readFileSync(importMetaPath), importMetaBefore);
+  assert.deepEqual(snapshotCsvs(importLedgerDir), {});
+  assert.equal(fs.existsSync(importCachePath), false);
+
+  const importRun2 = withFailingMetaRead(importMetaPath, 1, () => {
+    assert.throws(
+      () => importAllBrains({ brainDirs: [brainDir], ledgerDir: importLedgerDir, ponytailDir, allowTempWorkspaces: true }),
+      { code: 'EIO' },
+    );
+  });
+  assert.equal(importRun2.reads, 2);
+  assert.deepEqual(fs.readFileSync(importMetaPath), importMetaBefore);
+  assert.deepEqual(snapshotCsvs(importLedgerDir), {});
+  assert.equal(fs.existsSync(importCachePath), false);
 });

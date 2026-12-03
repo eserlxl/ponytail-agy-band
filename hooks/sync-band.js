@@ -383,6 +383,23 @@ function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
+function readSessionMeta(filePath) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { meta: {}, corrupt: false };
+    throw err;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (isPlainObject(parsed)) return { meta: parsed, corrupt: false };
+    return { meta: {}, corrupt: true };
+  } catch {
+    return { meta: {}, corrupt: true };
+  }
+}
+
 /** Resolve the hooks/ponytail-band-import.js path used for Claude pricing, or null if built-ins apply. */
 function resolveClaudePriceImporter(ponytailDir) {
   const discoveredDir = ponytailDir ? null : defaultPonytailDir();
@@ -1718,8 +1735,7 @@ function importAllBrains(options = {}) {
   const projectFilter = rawProjects.length > 0 ? new Set(rawProjects) : null;
 
   const metaCachePath = path.join(ledgerDir, '.agy-sessions.json');
-  const rawSessionMeta = readJsonSafe(metaCachePath, {});
-  const sessionMeta = isPlainObject(rawSessionMeta) ? rawSessionMeta : {};
+  const { meta: sessionMeta } = readSessionMeta(metaCachePath);
   const importCachePath = path.join(ledgerDir, '.agy-import-cache.json');
   const rawImportCache = readJsonSafe(importCachePath, null);
   const hasValidImportCache = isValidImportCache(rawImportCache);
@@ -1904,30 +1920,12 @@ function importAllBrains(options = {}) {
   }
 
   const { updated, boardResult } = withLedgerLock(ledgerDir, () => {
-    if (cacheDirty) {
-      const latestCache = readJsonSafe(importCachePath, null);
-      const baseEntries = isValidImportCache(latestCache) ? { ...latestCache.entries } : {};
-      if (!projectFilter) {
-        for (const [id, entry] of Object.entries(baseEntries)) {
-          if (shouldPruneCacheEntry(id, entry)) {
-            delete baseEntries[id];
-          }
-        }
-      }
-      writeAtomic(
-        importCachePath,
-        JSON.stringify({ version: 1, pluginVersion: PLUGIN_VERSION, entries: { ...baseEntries, ...nextCacheEntries } }),
-      );
-    }
-    const rowsToUpsert = targetEntries.map(({ conversationId, project, stats }) => ({ conversationId, project, stats }));
-    const rowsUpdated = rowsToUpsert.length > 0 ? upsertCsvRows(ledgerDir, rowsToUpsert, { removePrefixes }) : 0;
     const shouldPruneMeta = !projectFilter && !hasExplicitBrainDirs && unreadableDirs.size === 0;
+    let metaToWrite = null;
     if (shouldPruneMeta || rolledIntoById.size > 0) {
-      const rawMeta = readJsonSafe(metaCachePath, undefined);
-      const validMeta = isPlainObject(rawMeta);
-      const latestMeta = validMeta ? rawMeta : {};
+      const { meta: latestMeta, corrupt } = readSessionMeta(metaCachePath);
       const nowMs = Date.now();
-      let metaChanged = shouldPruneMeta && rawMeta !== undefined && !validMeta;
+      let metaChanged = shouldPruneMeta && corrupt;
       if (shouldPruneMeta) {
         const ttlMs = Number.isFinite(options.sessionMetaTtlMs) && options.sessionMetaTtlMs > 0
           ? options.sessionMetaTtlMs
@@ -1952,8 +1950,28 @@ function importAllBrains(options = {}) {
         metaChanged = true;
       }
       if (metaChanged) {
-        writeAtomic(metaCachePath, JSON.stringify(latestMeta, null, 2));
+        metaToWrite = JSON.stringify(latestMeta, null, 2);
       }
+    }
+    if (cacheDirty) {
+      const latestCache = readJsonSafe(importCachePath, null);
+      const baseEntries = isValidImportCache(latestCache) ? { ...latestCache.entries } : {};
+      if (!projectFilter) {
+        for (const [id, entry] of Object.entries(baseEntries)) {
+          if (shouldPruneCacheEntry(id, entry)) {
+            delete baseEntries[id];
+          }
+        }
+      }
+      writeAtomic(
+        importCachePath,
+        JSON.stringify({ version: 1, pluginVersion: PLUGIN_VERSION, entries: { ...baseEntries, ...nextCacheEntries } }),
+      );
+    }
+    const rowsToUpsert = targetEntries.map(({ conversationId, project, stats }) => ({ conversationId, project, stats }));
+    const rowsUpdated = rowsToUpsert.length > 0 ? upsertCsvRows(ledgerDir, rowsToUpsert, { removePrefixes }) : 0;
+    if (metaToWrite !== null) {
+      writeAtomic(metaCachePath, metaToWrite);
     }
     const htmlRes = rebuildBoardHtml(ledgerDir, ponytailDir);
     // Only a complete default re-sync clears the hook error observed before scanning.
@@ -1995,8 +2013,7 @@ function handleHookPayload(payload, options = {}) {
   const metaCachePath = path.join(ledgerDir, '.agy-sessions.json');
   const sessionMetaForStop = id
     ? withLedgerLock(ledgerDir, () => {
-        const rawCache = readJsonSafe(metaCachePath, {});
-        const cache = isPlainObject(rawCache) ? rawCache : {};
+        const { meta: cache } = readSessionMeta(metaCachePath);
         const prev = isPlainObject(cache[id]) ? cache[id] : {};
         const prevValidCwd = prev.cwd && !isIgnoredWorkspacePath(prev.cwd, allowTemp) ? prev.cwd : '';
         const savedLabel = customLabel || (typeof prev.customLabel === 'string' ? truncateCodePoints(prev.customLabel, 120) : '');
@@ -2066,10 +2083,9 @@ function handleHookPayload(payload, options = {}) {
           .map(c => `${c.id.slice(0, 8)}-`)
           .filter(pref => pref !== selfPrefix);
         withLedgerLock(ledgerDir, () => {
-          upsertCsvRows(ledgerDir, [{ conversationId: targetId, project: stats.project, stats }], { removePrefixes });
+          let metaToWrite = null;
           if (rolledChildren.length > 0) {
-            const rawCache = readJsonSafe(metaCachePath, {});
-            const cache = isPlainObject(rawCache) ? rawCache : {};
+            const { meta: cache } = readSessionMeta(metaCachePath);
             const nowMs = Date.now();
             let metaChanged = false;
             for (const c of rolledChildren) {
@@ -2085,8 +2101,12 @@ function handleHookPayload(payload, options = {}) {
               }
             }
             if (metaChanged) {
-              writeAtomic(metaCachePath, JSON.stringify(cache, null, 2));
+              metaToWrite = JSON.stringify(cache, null, 2);
             }
+          }
+          upsertCsvRows(ledgerDir, [{ conversationId: targetId, project: stats.project, stats }], { removePrefixes });
+          if (metaToWrite !== null) {
+            writeAtomic(metaCachePath, metaToWrite);
           }
           rebuildBoardHtml(ledgerDir, ponytailDir);
         });
@@ -2280,6 +2300,7 @@ module.exports = {
   inspectBandStatus,
   parseAgyTranscript,
   projectOf,
+  readSessionMeta,
   rebuildBoardHtml,
   resolveClaudePriceImporter,
   streamJsonl,
