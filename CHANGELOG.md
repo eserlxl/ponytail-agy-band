@@ -4,6 +4,20 @@ All notable changes to `ponytail-agy-band` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `--import` reports `staleSkipped` (and a text line) for session trees whose transcripts changed between parsing and the write; those rows are left to the `Stop` that wrote them.
+
+### Changed
+- Find a repository root by walking up to its `.git` directory; Git is spawned only for `.git` files (worktrees, submodules) or a `.git` without `HEAD` (82 real transcripts: 20 spawns to 0).
+
+### Fixed
+- Pair each tool result with its own call, so a file read that quotes "Command exited with code" no longer takes a command's result.
+- An `ask_question` batched with other tools keeps the user's wait out of agent minutes until its own result arrives.
+- Read Model Selection changes only from the `<USER_SETTINGS_CHANGE>` block: a prompt quoting such a change no longer re-prices the session (a real transcript showed the model `Agy · Y" and drops X`).
+- Brain-directory discovery errors other than a missing path (EIO on a `PONYTAIL_AGY_BRAIN_DIRS` entry, EACCES on `~/.gemini`) are reported as unreadable instead of silently dropping the directory.
+- `Stop` finds parent and child transcripts in every brain directory (newest copy wins, as in `--import`), so cross-channel subagents roll up in both paths.
+- `Stop` re-checks its roll-up target under the write lock, so a parent `Stop` racing with a child no longer leaves a double-counted child row.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added
